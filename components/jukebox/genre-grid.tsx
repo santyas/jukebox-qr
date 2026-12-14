@@ -3,6 +3,7 @@
 import {
   AudioWaveform,
   Coffee,
+  Flame,
   Guitar,
   Loader2,
   Music,
@@ -12,11 +13,12 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import { PLAYLISTS } from "@/config/playlists"
+import { ACTIVE_PLAYLISTS } from "@/config/playlists"
 import { cn } from "@/lib/utils"
 
 const ICONS: Record<string, LucideIcon> = {
-  "rock-nacional": Guitar,
+  camionero: Guitar,
+  "pokito-de-rock": Flame,
   cachengue: PartyPopper,
   electronica: AudioWaveform,
   chill: Coffee,
@@ -31,9 +33,16 @@ type Props = {
 }
 
 export function GenreGrid({ activeUri, pendingId, disabled, onSelect }: Props) {
+  if (ACTIVE_PLAYLISTS.length === 0) {
+    return (
+      <p className="rounded-3xl bg-card p-5 text-center text-muted-foreground ring-1 ring-foreground/10">
+        Todavía no hay playlists cargadas.
+      </p>
+    )
+  }
   return (
     <ul className="grid gap-3" aria-label="Géneros">
-      {PLAYLISTS.map((playlist) => {
+      {ACTIVE_PLAYLISTS.map((playlist) => {
         const Icon = ICONS[playlist.id] ?? Music
         const isActive = activeUri === playlist.uri
         const isPending = pendingId === playlist.id

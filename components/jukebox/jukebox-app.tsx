@@ -10,7 +10,7 @@ import { NowPlayingCard } from "@/components/jukebox/now-playing-card"
 import { PinPad } from "@/components/jukebox/pin-pad"
 import { StatusMessage } from "@/components/jukebox/status-message"
 import { Button } from "@/components/ui/button"
-import { PLAYLISTS } from "@/config/playlists"
+import { findPlaylist } from "@/config/playlists"
 import { formatClock, useCountdown } from "@/hooks/use-countdown"
 import { usePolling } from "@/hooks/use-polling"
 import type { GuestStatus } from "@/lib/jukebox"
@@ -136,7 +136,7 @@ function ActiveJukebox({
   const exhausted = status.changesLeft === 0
 
   const play = async (playlistId: string) => {
-    const playlist = PLAYLISTS.find((item) => item.id === playlistId)
+    const playlist = findPlaylist(playlistId)
     setPendingId(playlistId)
     setFeedback(null)
     try {

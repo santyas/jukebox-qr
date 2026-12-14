@@ -40,7 +40,7 @@ const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
 describe("playForSession", () => {
   it("reproduce, suma un cambio y conserva el TTL de la sesión", async () => {
     advance(60_000)
-    expect(await playForSession(sessionId, "rock-nacional")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: true,
     })
     expect(mocks.playContext).toHaveBeenCalledWith(
@@ -52,23 +52,25 @@ describe("playForSession", () => {
   })
 
   it("exige 20 segundos entre cambios", async () => {
-    await playForSession(sessionId, "pop")
+    await playForSession(sessionId, "camionero")
     advance(5_000)
-    expect(await playForSession(sessionId, "chill")).toEqual({
+    expect(await playForSession(sessionId, "pokito-de-rock")).toEqual({
       ok: false,
       reason: "cooldown",
       retryAfter: 15,
     })
     advance(15_000)
-    expect(await playForSession(sessionId, "chill")).toEqual({ ok: true })
+    expect(await playForSession(sessionId, "pokito-de-rock")).toEqual({
+      ok: true,
+    })
   })
 
   it("corta al llegar al máximo de cambios", async () => {
     for (let i = 0; i < 4; i++) {
-      expect(await playForSession(sessionId, "pop")).toEqual({ ok: true })
+      expect(await playForSession(sessionId, "camionero")).toEqual({ ok: true })
       advance(20_000)
     }
-    expect(await playForSession(sessionId, "pop")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "limit_reached",
     })
@@ -77,18 +79,18 @@ describe("playForSession", () => {
 
   it("rechaza una sesión desplazada, expulsada o vencida", async () => {
     const newer = await jukebox.startSession()
-    expect(await playForSession(sessionId, "pop")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "session_invalid",
     })
     await jukebox.kickSession()
-    expect(await playForSession(newer, "pop")).toMatchObject({
+    expect(await playForSession(newer, "camionero")).toMatchObject({
       reason: "session_invalid",
     })
 
     const another = await jukebox.startSession()
     advance(15 * 60 * 1000 + 1000)
-    expect(await playForSession(another, "pop")).toMatchObject({
+    expect(await playForSession(another, "camionero")).toMatchObject({
       reason: "session_invalid",
     })
   })
@@ -97,7 +99,7 @@ describe("playForSession", () => {
     mocks.playContext.mockRejectedValueOnce(
       new SpotifyError("no_device", "sin dispositivo", 404)
     )
-    expect(await playForSession(sessionId, "pop")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "spotify",
       code: "no_device",
@@ -113,14 +115,19 @@ describe("playForSession", () => {
       ok: false,
       reason: "unknown_playlist",
     })
+    // Una playlist con URI de ejemplo está oculta y no se puede reproducir.
+    expect(await playForSession(sessionId, "electronica")).toEqual({
+      ok: false,
+      reason: "unknown_playlist",
+    })
     await jukebox.setEnabled(false)
-    expect(await playForSession(sessionId, "pop")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "disabled",
     })
     await jukebox.setEnabled(true)
     await mocks.redis.set(KEYS.locked, { lockedAt: Date.now(), failures: 30 })
-    expect(await playForSession(sessionId, "pop")).toEqual({
+    expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "locked",
     })

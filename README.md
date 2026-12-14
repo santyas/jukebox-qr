@@ -25,7 +25,7 @@ de tiempo. Vos manejás todo desde `/admin`.
 | Quién | Qué ve |
 | --- | --- |
 | Pasajero sin sesión | Teclado numérico para el PIN. |
-| Pasajero con sesión | Tiempo restante, cambios disponibles, lo que está sonando (se actualiza cada 15 s) y 5 botones de género. |
+| Pasajero con sesión | Tiempo restante, cambios disponibles, lo que está sonando (se actualiza cada 15 s) y un botón por playlist (solo las que tienen URI real). |
 | Jukebox apagado o bloqueado | Un mensaje de "no disponible". |
 | Dueño (`/admin`) | PIN actual y botón para generar uno nuevo, encendido/apagado, sesión actual y botón para expulsarla, vinculación con Spotify, elección del dispositivo y lo que está sonando. |
 
@@ -115,8 +115,8 @@ los tokens quedan en Redis y sirven para todos los entornos que usen esa misma b
 4. Anotá el **PIN** junto al QR (conviene un soporte borrable). Cuando quieras
    rotarlo, tocá **Generar PIN nuevo**.
 5. Generá el QR apuntando a `https://TU_DOMINIO/` con cualquier generador.
-6. Reemplazá los URIs de ejemplo en [`config/playlists.ts`](config/playlists.ts)
-   (están marcados con `TODO`) y hacé push.
+6. Cargá tus playlists en [`config/playlists.ts`](config/playlists.ts) y hacé
+   push. Las que siguen con `REEMPLAZAR` en el URI no se muestran.
 
 ## Desarrollo local
 
@@ -148,7 +148,7 @@ app/
   api/admin/*                  login, logout, state, pin, enabled, session,
                                devices, device, spotify/{login,callback,unlink}
 components/jukebox, components/admin, components/ui (shadcn)
-config/playlists.ts            Los 5 géneros (id, name, color, uri)
+config/playlists.ts            Botones de playlist (id, name, color, uri)
 lib/
   jukebox.ts                   PIN, sesión única, bloqueo, encendido
   play.ts                      Orquesta un cambio (lock + límites + Spotify)
@@ -176,4 +176,5 @@ test/                          Setup de Vitest y Redis en memoria
   - **Telegram:** crear un bot con @BotFather, agregar `TELEGRAM_BOT_TOKEN` y
     `TELEGRAM_CHAT_ID`, y hacer un `fetch` a `sendMessage`.
   - **Email:** un proveedor transaccional del Marketplace de Vercel.
-- Reemplazar los URIs de ejemplo de `config/playlists.ts`.
+- Cargar las playlists que faltan en `config/playlists.ts` (Cachengue, Electrónica,
+  Chill y Pop están ocultas hasta tener URI).
