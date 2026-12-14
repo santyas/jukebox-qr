@@ -90,6 +90,19 @@ describe("getValidSpotifyToken", () => {
   })
 })
 
+describe("refresh_token vencido", () => {
+  it("borra los tokens y pide volver a vincular", async () => {
+    await saveTokens(0)
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ error: "invalid_grant" }, 400)
+    )
+    await expect(spotify.getValidSpotifyToken()).rejects.toMatchObject({
+      code: "not_linked",
+    })
+    expect(await spotify.isSpotifyLinked()).toBe(false)
+  })
+})
+
 describe("playContext", () => {
   beforeEach(async () => {
     await saveTokens(10 * 60 * 1000)

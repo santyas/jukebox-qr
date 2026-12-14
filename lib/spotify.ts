@@ -150,12 +150,26 @@ function isFresh(tokens: SpotifyTokens, now = Date.now()): boolean {
 }
 
 async function refreshTokens(current: SpotifyTokens): Promise<SpotifyTokens> {
-  const data = await requestToken(
-    new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: current.refresh_token,
-    })
-  )
+  let data: TokenResponse
+  try {
+    data = await requestToken(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: current.refresh_token,
+      })
+    )
+  } catch (error) {
+    // 400 = refresh_token vencido (dura 180 días) o revocado: hay que
+    // volver a vincular. Se borran los tokens para que el admin lo muestre.
+    if (error instanceof SpotifyError && error.status === 400) {
+      await unlinkSpotify()
+      throw new SpotifyError(
+        "not_linked",
+        "Spotify rechazó el refresh_token: volvé a vincular la cuenta"
+      )
+    }
+    throw error
+  }
   const tokens: SpotifyTokens = {
     access_token: data.access_token,
     // Spotify a veces rota el refresh_token: si viene uno nuevo, se guarda.

@@ -76,6 +76,11 @@ de tiempo. Vos manejás todo desde `/admin`.
    levanta el servidor en `127.0.0.1`.
 3. Copiá el **Client ID** y el **Client secret**.
 
+En el modo Personal de la Web API, el **refresh token dura 180 días** (se ve
+en el dashboard como "Refresh token lifetime"). Pasado ese plazo, la app ya no
+puede renovar el acceso y el admin muestra Spotify como sin vincular: entrá a
+`/admin` y tocá **Volver a vincular**. Conviene agendarlo cada ~6 meses.
+
 Los deploys de *preview* de Vercel tienen una URL distinta en cada deploy, así
 que ahí no vas a poder vincular Spotify. Vinculá desde producción o desde local:
 los tokens quedan en Redis y sirven para todos los entornos que usen esa misma base.
