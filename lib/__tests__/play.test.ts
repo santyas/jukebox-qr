@@ -1,0 +1,128 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { FakeRedis } from "@/test/fake-redis"
+
+const mocks = vi.hoisted(() => ({
+  redis: undefined as unknown as FakeRedis,
+  playContext: vi.fn(),
+}))
+
+vi.mock("@/lib/redis", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/redis")>()),
+  getRedis: () => mocks.redis,
+}))
+vi.mock("@/lib/spotify", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/spotify")>()),
+  playContext: mocks.playContext,
+}))
+
+const { KEYS } = await import("@/lib/redis")
+const { SpotifyError } = await import("@/lib/spotify")
+const jukebox = await import("@/lib/jukebox")
+const { playForSession } = await import("@/lib/play")
+
+let sessionId: string
+
+beforeEach(async () => {
+  mocks.redis = new FakeRedis()
+  mocks.playContext.mockReset().mockResolvedValue(undefined)
+  vi.useFakeTimers({ now: new Date("2026-12-14T12:00:00Z"), toFake: ["Date"] })
+  vi.spyOn(console, "error").mockImplementation(() => {})
+  sessionId = await jukebox.startSession()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
+describe("playForSession", () => {
+  it("reproduce, suma un cambio y conserva el TTL de la sesión", async () => {
+    advance(60_000)
+    expect(await playForSession(sessionId, "rock-nacional")).toEqual({
+      ok: true,
+    })
+    expect(mocks.playContext).toHaveBeenCalledWith(
+      expect.stringMatching(/^spotify:playlist:/)
+    )
+    const session = await jukebox.getActiveSession()
+    expect(session).toMatchObject({ changesCount: 1, lastChangeAt: Date.now() })
+    expect(await mocks.redis.ttl(KEYS.activeSession)).toBe(15 * 60 - 60)
+  })
+
+  it("exige 20 segundos entre cambios", async () => {
+    await playForSession(sessionId, "pop")
+    advance(5_000)
+    expect(await playForSession(sessionId, "chill")).toEqual({
+      ok: false,
+      reason: "cooldown",
+      retryAfter: 15,
+    })
+    advance(15_000)
+    expect(await playForSession(sessionId, "chill")).toEqual({ ok: true })
+  })
+
+  it("corta al llegar al máximo de cambios", async () => {
+    for (let i = 0; i < 4; i++) {
+      expect(await playForSession(sessionId, "pop")).toEqual({ ok: true })
+      advance(20_000)
+    }
+    expect(await playForSession(sessionId, "pop")).toEqual({
+      ok: false,
+      reason: "limit_reached",
+    })
+    expect(mocks.playContext).toHaveBeenCalledTimes(4)
+  })
+
+  it("rechaza una sesión desplazada, expulsada o vencida", async () => {
+    const newer = await jukebox.startSession()
+    expect(await playForSession(sessionId, "pop")).toEqual({
+      ok: false,
+      reason: "session_invalid",
+    })
+    await jukebox.kickSession()
+    expect(await playForSession(newer, "pop")).toMatchObject({
+      reason: "session_invalid",
+    })
+
+    const another = await jukebox.startSession()
+    advance(15 * 60 * 1000 + 1000)
+    expect(await playForSession(another, "pop")).toMatchObject({
+      reason: "session_invalid",
+    })
+  })
+
+  it("si Spotify falla, el cambio no se descuenta", async () => {
+    mocks.playContext.mockRejectedValueOnce(
+      new SpotifyError("no_device", "sin dispositivo", 404)
+    )
+    expect(await playForSession(sessionId, "pop")).toEqual({
+      ok: false,
+      reason: "spotify",
+      code: "no_device",
+    })
+    expect(await jukebox.getActiveSession()).toMatchObject({
+      changesCount: 0,
+      lastChangeAt: null,
+    })
+  })
+
+  it("rechaza playlists desconocidas y el jukebox apagado o bloqueado", async () => {
+    expect(await playForSession(sessionId, "cumbia-420")).toEqual({
+      ok: false,
+      reason: "unknown_playlist",
+    })
+    await jukebox.setEnabled(false)
+    expect(await playForSession(sessionId, "pop")).toEqual({
+      ok: false,
+      reason: "disabled",
+    })
+    await jukebox.setEnabled(true)
+    await mocks.redis.set(KEYS.locked, { lockedAt: Date.now(), failures: 30 })
+    expect(await playForSession(sessionId, "pop")).toEqual({
+      ok: false,
+      reason: "locked",
+    })
+  })
+})

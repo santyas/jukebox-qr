@@ -1,0 +1,180 @@
+"use client"
+
+import { Delete, Loader2 } from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
+
+import { Brand } from "@/components/jukebox/brand"
+import { Button } from "@/components/ui/button"
+import { formatClock, useCountdown } from "@/hooks/use-countdown"
+import type { GuestStatus } from "@/lib/jukebox"
+import { cn } from "@/lib/utils"
+
+const PIN_LENGTH = 3
+const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const
+
+type Props = {
+  notice: string | null
+  onSuccess: (status: GuestStatus) => void
+  onUnavailable: () => void
+}
+
+export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
+  const [digits, setDigits] = useState("")
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [blockedUntil, setBlockedUntil] = useState<number | null>(null)
+  const blockedFor = useCountdown(blockedUntil, () => setBlockedUntil(null))
+  const blocked = blockedUntil !== null && blockedFor > 0
+
+  const submit = useCallback(
+    async (pin: string) => {
+      setPending(true)
+      setError(null)
+      try {
+        const response = await fetch("/api/auth-pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (response.ok) {
+          onSuccess(data.status)
+          return
+        }
+        if (response.status === 401) {
+          setError(
+            data.attemptsLeft === 1
+              ? "PIN incorrecto. Te queda 1 intento."
+              : `PIN incorrecto. Te quedan ${data.attemptsLeft} intentos.`
+          )
+        } else if (response.status === 429) {
+          setBlockedUntil(Date.now() + (data.retryAfter ?? 60) * 1000)
+          setError("Demasiados intentos.")
+        } else if (response.status === 503) {
+          onUnavailable()
+        } else {
+          setError("No pudimos verificar el PIN. Probá de nuevo.")
+        }
+      } catch {
+        setError("Sin conexión. Revisá los datos móviles.")
+      } finally {
+        setDigits("")
+        setPending(false)
+      }
+    },
+    [onSuccess, onUnavailable]
+  )
+
+  const press = useCallback(
+    (key: string) => {
+      if (pending || blocked || digits.length >= PIN_LENGTH) return
+      setError(null)
+      const next = digits + key
+      setDigits(next)
+      if (next.length === PIN_LENGTH) void submit(next)
+    },
+    [digits, pending, blocked, submit]
+  )
+
+  const erase = useCallback(() => {
+    if (!pending) setDigits((current) => current.slice(0, -1))
+  }, [pending])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (/^\d$/.test(event.key)) press(event.key)
+      else if (event.key === "Backspace") erase()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [press, erase])
+
+  const keyClass =
+    "h-16 rounded-2xl text-2xl font-semibold tabular-nums active:scale-95"
+
+  return (
+    <main className="mx-auto flex min-h-svh max-w-sm flex-col justify-between gap-8 px-6 pt-10 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <header className="space-y-6">
+        <Brand />
+        <div className="space-y-2">
+          <h1 className="text-3xl font-bold tracking-tight">Elegí la música</h1>
+          <p className="text-muted-foreground">
+            Ingresá el PIN de 3 números que está junto al código QR.
+          </p>
+        </div>
+        {notice && (
+          <p className="rounded-xl bg-secondary px-4 py-3 text-sm text-secondary-foreground">
+            {notice}
+          </p>
+        )}
+      </header>
+
+      <div className="space-y-4">
+        <div
+          className="flex justify-center gap-3"
+          aria-label={`PIN: ${digits.length} de ${PIN_LENGTH} números`}
+          aria-live="polite"
+        >
+          {Array.from({ length: PIN_LENGTH }, (_, index) => (
+            <div
+              key={index}
+              className={cn(
+                "flex size-16 items-center justify-center rounded-2xl border-2 text-3xl font-bold transition-colors",
+                index < digits.length
+                  ? "border-primary bg-primary/15"
+                  : "border-border bg-card",
+                error && "border-destructive"
+              )}
+            >
+              {index < digits.length ? "•" : ""}
+            </div>
+          ))}
+        </div>
+        <p
+          className="min-h-6 text-center text-sm font-medium text-destructive"
+          role="alert"
+        >
+          {blocked
+            ? `${error ?? ""} Probá de nuevo en ${formatClock(blockedFor)}.`
+            : error}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        {KEYS.map((key) => (
+          <Button
+            key={key}
+            variant="secondary"
+            className={keyClass}
+            disabled={pending || blocked}
+            onClick={() => press(key)}
+          >
+            {key}
+          </Button>
+        ))}
+        <Button
+          variant="ghost"
+          className={keyClass}
+          disabled={pending || digits.length === 0}
+          onClick={erase}
+          aria-label="Borrar"
+        >
+          <Delete className="size-7" />
+        </Button>
+        <Button
+          variant="secondary"
+          className={keyClass}
+          disabled={pending || blocked}
+          onClick={() => press("0")}
+        >
+          0
+        </Button>
+        <div className="flex items-center justify-center" aria-hidden>
+          {pending && (
+            <Loader2 className="size-7 animate-spin text-muted-foreground" />
+          )}
+        </div>
+      </div>
+    </main>
+  )
+}

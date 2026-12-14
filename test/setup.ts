@@ -1,0 +1,12 @@
+process.env.SESSION_SECRET = "test-session-secret-with-at-least-32-chars"
+process.env.ADMIN_SECRET = "test-admin-secret"
+process.env.SPOTIFY_CLIENT_ID = "client-id"
+process.env.SPOTIFY_CLIENT_SECRET = "client-secret"
+process.env.SPOTIFY_REDIRECT_URI =
+  "http://127.0.0.1:3000/api/admin/spotify/callback"
+process.env.GUEST_SESSION_MINUTES = "15"
+process.env.MAX_CHANGES_PER_SESSION = "4"
+process.env.CHANGE_COOLDOWN_SECONDS = "20"
+process.env.PIN_MAX_FAILURES_PER_IP = "5"
+process.env.PIN_FAILURE_WINDOW_MINUTES = "10"
+process.env.GLOBAL_LOCKOUT_THRESHOLD = "30"

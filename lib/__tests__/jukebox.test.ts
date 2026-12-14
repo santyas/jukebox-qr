@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { FakeRedis } from "@/test/fake-redis"
+
+const mocks = vi.hoisted(() => ({
+  redis: undefined as unknown as FakeRedis,
+  onGlobalLockout: vi.fn(),
+}))
+
+vi.mock("@/lib/redis", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/redis")>()),
+  getRedis: () => mocks.redis,
+}))
+vi.mock("@/lib/notify", () => ({ onGlobalLockout: mocks.onGlobalLockout }))
+
+const { KEYS } = await import("@/lib/redis")
+const jukebox = await import("@/lib/jukebox")
+
+beforeEach(() => {
+  mocks.redis = new FakeRedis()
+  mocks.onGlobalLockout.mockReset()
+  vi.useFakeTimers({ now: new Date("2026-12-14T12:00:00Z"), toFake: ["Date"] })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
+describe("PIN", () => {
+  it("conserva los ceros a la izquierda aunque Upstash lo deserialice como número", async () => {
+    mocks.redis.rawSet(KEYS.pin, "042")
+    expect(await jukebox.getPin()).toBe("042")
+    mocks.redis.rawSet(KEYS.pin, "7")
+    expect(await jukebox.getPin()).toBe("007")
+  })
+
+  it("genera PIN de 3 dígitos distinto al anterior", () => {
+    for (let i = 0; i < 200; i++) {
+      const pin = jukebox.generatePin("123")
+      expect(pin).toMatch(/^\d{3}$/)
+      expect(pin).not.toBe("123")
+    }
+  })
+
+  it("ensurePin crea un PIN solo si no existe", async () => {
+    const first = await jukebox.ensurePin()
+    expect(await jukebox.ensurePin()).toBe(first)
+  })
+})
+
+describe("attemptPin", () => {
+  beforeEach(async () => {
+    await mocks.redis.set(KEYS.pin, "123")
+  })
+
+  it("con el PIN correcto crea una sesión con el TTL configurado", async () => {
+    const result = await jukebox.attemptPin("1.1.1.1", "123")
+    expect(result.ok).toBe(true)
+    expect(await mocks.redis.ttl(KEYS.activeSession)).toBe(15 * 60)
+    if (!result.ok) return
+    const status = await jukebox.getGuestStatus(result.sessionId)
+    expect(status).toMatchObject({
+      state: "active",
+      changesLeft: 4,
+      maxChanges: 4,
+    })
+  })
+
+  it("un ingreso nuevo desplaza al pasajero anterior", async () => {
+    const first = await jukebox.attemptPin("1.1.1.1", "123")
+    const second = await jukebox.attemptPin("2.2.2.2", "123")
+    if (!first.ok || !second.ok) throw new Error("login falló")
+    expect(await jukebox.getGuestStatus(first.sessionId)).toEqual({
+      state: "needs_pin",
+    })
+    expect((await jukebox.getGuestStatus(second.sessionId)).state).toBe(
+      "active"
+    )
+  })
+
+  it("bloquea la IP después de 5 fallos, incluso con el PIN correcto", async () => {
+    for (let i = 4; i >= 1; i--) {
+      expect(await jukebox.attemptPin("1.1.1.1", "999")).toEqual({
+        ok: false,
+        reason: "wrong_pin",
+        attemptsLeft: i,
+      })
+    }
+    expect(await jukebox.attemptPin("1.1.1.1", "999")).toMatchObject({
+      reason: "rate_limited",
+    })
+    const blocked = await jukebox.attemptPin("1.1.1.1", "123")
+    expect(blocked).toMatchObject({ ok: false, reason: "rate_limited" })
+    if (!blocked.ok && blocked.reason === "rate_limited") {
+      expect(blocked.retryAfter).toBeGreaterThan(0)
+      expect(blocked.retryAfter).toBeLessThanOrEqual(600)
+    }
+    // Otra IP no queda afectada.
+    expect((await jukebox.attemptPin("2.2.2.2", "123")).ok).toBe(true)
+  })
+
+  it("la ventana por IP se libera a los 10 minutos", async () => {
+    for (let i = 0; i < 5; i++) await jukebox.attemptPin("1.1.1.1", "999")
+    advance(10 * 60 * 1000 + 1000)
+    expect((await jukebox.attemptPin("1.1.1.1", "123")).ok).toBe(true)
+  })
+
+  it("dispara el bloqueo global a los 30 fallos y avisa una sola vez", async () => {
+    const session = await jukebox.attemptPin("9.9.9.9", "123")
+    for (let i = 0; i < 30; i++) {
+      await jukebox.attemptPin(`10.0.0.${i}`, "000")
+    }
+    expect(await jukebox.getLock()).toMatchObject({ failures: 30 })
+    expect(mocks.onGlobalLockout).toHaveBeenCalledTimes(1)
+    expect(await jukebox.attemptPin("10.0.1.1", "123")).toEqual({
+      ok: false,
+      reason: "locked",
+    })
+    // El bloqueo expulsa la sesión activa.
+    if (session.ok) {
+      expect(await jukebox.getGuestStatus(session.sessionId)).toEqual({
+        state: "locked",
+      })
+    }
+  })
+
+  it("generar un PIN nuevo levanta el bloqueo y expulsa la sesión", async () => {
+    for (let i = 0; i < 30; i++) await jukebox.attemptPin(`10.0.0.${i}`, "000")
+    const pin = await jukebox.regeneratePin()
+    expect(pin).not.toBe("123")
+    expect(await jukebox.getLock()).toBeNull()
+    expect((await jukebox.attemptPin("10.0.1.1", pin)).ok).toBe(true)
+  })
+
+  it("no deja entrar si el jukebox está apagado", async () => {
+    await jukebox.setEnabled(false)
+    expect(await jukebox.attemptPin("1.1.1.1", "123")).toEqual({
+      ok: false,
+      reason: "disabled",
+    })
+    expect(await jukebox.getGuestStatus(null)).toEqual({ state: "disabled" })
+    await jukebox.setEnabled(true)
+    expect(await jukebox.getGuestStatus(null)).toEqual({ state: "needs_pin" })
+  })
+})
