@@ -91,7 +91,8 @@ los tokens quedan en Redis y sirven para todos los entornos que usen esa misma b
    falta tocar el comando de build ni el framework.
 2. En el proyecto: **Storage → Create Database → Upstash (Redis)**, o desde el
    [Marketplace](https://vercel.com/marketplace?category=storage&search=upstash).
-   Elegí una región cercana a la de tus funciones y conectala a los entornos
+   Elegí la misma región que las funciones (`vercel.json` las fija en
+   `gru1`, São Paulo, la más cercana a Argentina) y conectala a los entornos
    **Production**, **Preview** y **Development**.
    Vercel inyecta `KV_REST_API_URL` y `KV_REST_API_TOKEN` (o `UPSTASH_REDIS_REST_*`).
    La app acepta cualquiera de los dos pares.
