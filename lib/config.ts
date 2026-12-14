@@ -16,7 +16,7 @@ const schema = z.object({
   SPOTIFY_CLIENT_SECRET: z.string().min(1),
   SPOTIFY_REDIRECT_URI: z.url(),
   GUEST_SESSION_MINUTES: intFromEnv(15),
-  MAX_CHANGES_PER_SESSION: intFromEnv(4),
+  MAX_CHANGES_PER_SESSION: intFromEnv(20),
   CHANGE_COOLDOWN_SECONDS: intFromEnv(20, 0),
   PIN_MAX_FAILURES_PER_IP: intFromEnv(5),
   PIN_FAILURE_WINDOW_MINUTES: intFromEnv(10),
