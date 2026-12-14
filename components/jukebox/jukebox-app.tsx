@@ -1,6 +1,6 @@
 "use client"
 
-import { Repeat, Timer } from "lucide-react"
+import { Loader2, Repeat, SkipBack, SkipForward, Timer } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Brand } from "@/components/jukebox/brand"
@@ -135,24 +135,26 @@ function ActiveJukebox({
   const cooldown = useCountdown(cooldownEnd)
   const exhausted = status.changesLeft === 0
 
-  const play = async (playlistId: string) => {
-    const playlist = findPlaylist(playlistId)
-    setPendingId(playlistId)
+  const runAction = async (
+    pendingKey: string,
+    url: string,
+    body: unknown,
+    successText: string,
+    refreshDelayMs: number
+  ) => {
+    setPendingId(pendingKey)
     setFeedback(null)
     try {
-      const response = await fetch("/api/play", {
+      const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ playlistId }),
+        body: JSON.stringify(body),
       })
       const data = await response.json().catch(() => ({}))
       if (response.ok) {
         onStatus(data.status)
-        setFeedback({
-          tone: "ok",
-          text: `¡Listo! Ahora suena ${playlist?.name}.`,
-        })
-        setTimeout(() => void onRefresh(), 2500)
+        setFeedback({ tone: "ok", text: successText })
+        setTimeout(() => void onRefresh(), refreshDelayMs)
         return
       }
       switch (response.status) {
@@ -189,6 +191,27 @@ function ActiveJukebox({
     }
   }
 
+  const play = (playlistId: string) =>
+    runAction(
+      playlistId,
+      "/api/play",
+      { playlistId },
+      `¡Listo! Ahora suena ${findPlaylist(playlistId)?.name}.`,
+      2500
+    )
+
+  const skip = (direction: "next" | "previous") =>
+    runAction(
+      `skip:${direction}`,
+      "/api/skip",
+      { direction },
+      direction === "next" ? "Tema siguiente." : "Tema anterior.",
+      1500
+    )
+
+  const busy = pendingId !== null
+  const skipDisabled = busy || cooldown > 0
+
   return (
     <main className="mx-auto flex min-h-svh max-w-md flex-col gap-5 px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <header className="flex items-center justify-between">
@@ -204,13 +227,33 @@ function ActiveJukebox({
         />
       </dl>
 
-      <NowPlayingCard track={nowPlaying} />
+      <NowPlayingCard
+        track={nowPlaying}
+        controls={
+          <div className="flex shrink-0 gap-2">
+            <SkipButton
+              label="Tema anterior"
+              icon={SkipBack}
+              pending={pendingId === "skip:previous"}
+              disabled={skipDisabled}
+              onClick={() => void skip("previous")}
+            />
+            <SkipButton
+              label="Tema siguiente"
+              icon={SkipForward}
+              pending={pendingId === "skip:next"}
+              disabled={skipDisabled}
+              onClick={() => void skip("next")}
+            />
+          </div>
+        }
+      />
 
       <div className="flex min-h-6 items-center justify-between gap-3 text-sm">
         <h1 className="font-semibold text-muted-foreground">Elegí un género</h1>
-        {cooldown > 0 && !exhausted && (
+        {cooldown > 0 && (
           <span className="font-medium text-muted-foreground tabular-nums">
-            Próximo cambio en {cooldown}s
+            Esperá {cooldown}s
           </span>
         )}
       </div>
@@ -237,7 +280,10 @@ function ActiveJukebox({
 
       {exhausted && (
         <div className="space-y-3 rounded-3xl bg-card p-5 text-center ring-1 ring-foreground/10">
-          <p className="font-semibold">Usaste todos tus cambios.</p>
+          <p className="font-semibold">Usaste todos tus cambios de playlist.</p>
+          <p className="text-sm text-muted-foreground">
+            Podés seguir pasando temas hasta que termine tu turno.
+          </p>
           <Button
             size="lg"
             className="w-full"
@@ -268,5 +314,36 @@ function Stat({
       </dt>
       <dd className="mt-1 text-3xl font-bold tabular-nums">{value}</dd>
     </div>
+  )
+}
+
+function SkipButton({
+  label,
+  icon: Icon,
+  pending,
+  disabled,
+  onClick,
+}: {
+  label: string
+  icon: typeof SkipForward
+  pending: boolean
+  disabled: boolean
+  onClick: () => void
+}) {
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="size-12 rounded-2xl"
+    >
+      {pending ? (
+        <Loader2 className="size-5 animate-spin" aria-hidden />
+      ) : (
+        <Icon className="size-5" aria-hidden />
+      )}
+    </Button>
   )
 }

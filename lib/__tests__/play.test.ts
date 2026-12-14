@@ -5,6 +5,7 @@ import { FakeRedis } from "@/test/fake-redis"
 const mocks = vi.hoisted(() => ({
   redis: undefined as unknown as FakeRedis,
   playContext: vi.fn(),
+  skipTrack: vi.fn(),
 }))
 
 vi.mock("@/lib/redis", async (importOriginal) => ({
@@ -14,18 +15,20 @@ vi.mock("@/lib/redis", async (importOriginal) => ({
 vi.mock("@/lib/spotify", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/spotify")>()),
   playContext: mocks.playContext,
+  skipTrack: mocks.skipTrack,
 }))
 
 const { KEYS } = await import("@/lib/redis")
 const { SpotifyError } = await import("@/lib/spotify")
 const jukebox = await import("@/lib/jukebox")
-const { playForSession } = await import("@/lib/play")
+const { playForSession, skipForSession } = await import("@/lib/play")
 
 let sessionId: string
 
 beforeEach(async () => {
   mocks.redis = new FakeRedis()
   mocks.playContext.mockReset().mockResolvedValue(undefined)
+  mocks.skipTrack.mockReset().mockResolvedValue(undefined)
   vi.useFakeTimers({ now: new Date("2026-12-14T12:00:00Z"), toFake: ["Date"] })
   vi.spyOn(console, "error").mockImplementation(() => {})
   sessionId = await jukebox.startSession()
@@ -130,6 +133,65 @@ describe("playForSession", () => {
     expect(await playForSession(sessionId, "camionero")).toEqual({
       ok: false,
       reason: "locked",
+    })
+  })
+})
+
+describe("skipForSession", () => {
+  it("pasa de tema sin descontar cambios pero arranca la espera", async () => {
+    expect(await skipForSession(sessionId, "next")).toEqual({ ok: true })
+    expect(mocks.skipTrack).toHaveBeenCalledWith("next")
+    expect(await jukebox.getActiveSession()).toMatchObject({
+      changesCount: 0,
+      lastChangeAt: Date.now(),
+    })
+  })
+
+  it("comparte la espera con los cambios de playlist", async () => {
+    await playForSession(sessionId, "camionero")
+    advance(5_000)
+    expect(await skipForSession(sessionId, "previous")).toEqual({
+      ok: false,
+      reason: "cooldown",
+      retryAfter: 15,
+    })
+    advance(15_000)
+    expect(await skipForSession(sessionId, "previous")).toEqual({ ok: true })
+    advance(5_000)
+    expect(await playForSession(sessionId, "camionero")).toMatchObject({
+      reason: "cooldown",
+    })
+  })
+
+  it("sigue funcionando después de agotar los cambios", async () => {
+    for (let i = 0; i < 4; i++) {
+      await playForSession(sessionId, "camionero")
+      advance(20_000)
+    }
+    expect(await playForSession(sessionId, "camionero")).toMatchObject({
+      reason: "limit_reached",
+    })
+    expect(await skipForSession(sessionId, "next")).toEqual({ ok: true })
+  })
+
+  it("rechaza sesiones inválidas y no registra la acción si Spotify falla", async () => {
+    await jukebox.startSession()
+    expect(await skipForSession(sessionId, "next")).toEqual({
+      ok: false,
+      reason: "session_invalid",
+    })
+
+    const current = await jukebox.startSession()
+    mocks.skipTrack.mockRejectedValueOnce(
+      new SpotifyError("no_device", "sin dispositivo", 404)
+    )
+    expect(await skipForSession(current, "next")).toEqual({
+      ok: false,
+      reason: "spotify",
+      code: "no_device",
+    })
+    expect(await jukebox.getActiveSession()).toMatchObject({
+      lastChangeAt: null,
     })
   })
 })

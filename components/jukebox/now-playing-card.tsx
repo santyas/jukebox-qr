@@ -1,9 +1,16 @@
 /* eslint-disable @next/next/no-img-element */
 import { Music2 } from "lucide-react"
+import type { ReactNode } from "react"
 
 import type { NowPlaying } from "@/lib/spotify"
 
-export function NowPlayingCard({ track }: { track: NowPlaying | null }) {
+export function NowPlayingCard({
+  track,
+  controls,
+}: {
+  track: NowPlaying | null
+  controls?: ReactNode
+}) {
   return (
     <section
       aria-label="Ahora suena"
@@ -39,6 +46,7 @@ export function NowPlayingCard({ track }: { track: NowPlaying | null }) {
           </p>
         )}
       </div>
+      {controls}
     </section>
   )
 }

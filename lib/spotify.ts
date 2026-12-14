@@ -337,6 +337,32 @@ export async function playContext(contextUri: string): Promise<void> {
   await getRedis().del(KEYS.spotifyNowPlaying)
 }
 
+export type SkipDirection = "next" | "previous"
+
+/**
+ * Pasa al tema siguiente o anterior en el dispositivo elegido en el admin,
+ * con el mismo reintento en el dispositivo activo si ese no responde (404).
+ */
+export async function skipTrack(direction: SkipDirection): Promise<void> {
+  const device = await getSelectedDevice()
+  const skip = (deviceId: string | null) =>
+    spotifyFetch(
+      `/me/player/${direction}${
+        deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""
+      }`,
+      { method: "POST" }
+    )
+  let response = await skip(device?.id ?? null)
+  if (response.status === 404 && device) {
+    console.warn(
+      `[jukebox] El dispositivo "${device.name}" no respondió; uso el activo.`
+    )
+    response = await skip(null)
+  }
+  if (!response.ok) throw await toSpotifyError(response)
+  await getRedis().del(KEYS.spotifyNowPlaying)
+}
+
 type PlayerResponse = {
   is_playing: boolean
   device?: { name?: string } | null

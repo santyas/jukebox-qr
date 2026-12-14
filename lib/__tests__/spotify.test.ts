@@ -165,6 +165,34 @@ describe("playContext", () => {
   })
 })
 
+describe("skipTrack", () => {
+  beforeEach(async () => {
+    await saveTokens(10 * 60 * 1000)
+  })
+
+  it("pasa de tema en el dispositivo elegido", async () => {
+    await spotify.setSelectedDevice({ id: "taxi-phone", name: "Celular" })
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await spotify.skipTrack("next")
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(
+      "https://api.spotify.com/v1/me/player/next?device_id=taxi-phone"
+    )
+    expect(init?.method).toBe("POST")
+  })
+
+  it("si el dispositivo elegido da 404, reintenta en el activo", async () => {
+    await spotify.setSelectedDevice({ id: "old-id", name: "Celular" })
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ error: { status: 404 } }, 404))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await spotify.skipTrack("previous")
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      "https://api.spotify.com/v1/me/player/previous"
+    )
+  })
+})
+
 describe("getNowPlaying", () => {
   beforeEach(async () => {
     await saveTokens(10 * 60 * 1000)

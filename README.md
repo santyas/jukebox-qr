@@ -33,9 +33,11 @@ de tiempo. Vos manejás todo desde `/admin`.
 
 - **Turno único.** Quien ingresa el PIN correcto desplaza al pasajero anterior.
   La sesión dura `GUEST_SESSION_MINUTES` (TTL en Redis, no se reinicia con los cambios).
-- **Límites.** Hasta `MAX_CHANGES_PER_SESSION` cambios por sesión, con
-  `CHANGE_COOLDOWN_SECONDS` de espera entre cambios. Si Spotify falla, el
-  cambio no se descuenta. Al terminar el turno se puede volver a ingresar el PIN.
+- **Límites.** Hasta `MAX_CHANGES_PER_SESSION` cambios de playlist por sesión,
+  con `CHANGE_COOLDOWN_SECONDS` de espera entre acciones. Pasar al tema
+  siguiente o anterior no descuenta cambios (sigue disponible aunque se agoten)
+  pero respeta la misma espera. Si Spotify falla, no se descuenta nada. Al
+  terminar el turno se puede volver a ingresar el PIN.
 - **Rate-limit por IP.** `PIN_MAX_FAILURES_PER_IP` fallos cada
   `PIN_FAILURE_WINDOW_MINUTES` minutos.
 - **Bloqueo global.** Con `GLOBAL_LOCKOUT_THRESHOLD` fallos de cualquier IP
@@ -145,6 +147,7 @@ app/
   api/auth-pin                 POST: valida el PIN y abre la sesión
   api/status                   GET: estado del pasajero + lo que está sonando
   api/play                     POST: cambia la playlist
+  api/skip                     POST: tema siguiente o anterior
   api/admin/*                  login, logout, state, pin, enabled, session,
                                devices, device, spotify/{login,callback,unlink}
 components/jukebox, components/admin, components/ui (shadcn)
