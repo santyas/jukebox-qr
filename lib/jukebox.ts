@@ -1,6 +1,6 @@
 import "server-only"
 
-import { randomInt, randomUUID, timingSafeEqual } from "node:crypto"
+import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 
 import { getConfig } from "@/lib/config"
 import { logWarning } from "@/lib/log"
@@ -9,6 +9,7 @@ import {
   clearFailuresByPrefix,
   getFailureCount,
   registerFailure,
+  isReservationLive,
   reserveAttempt,
   secondsUntilReset,
   settleAttempt,
@@ -32,6 +33,8 @@ export type GuestStatus =
   | { state: "needs_pin" }
   | {
       state: "active"
+      /** Identificador opaco del turno (no es el id de sesión). */
+      turn: string
       secondsLeft: number
       changesLeft: number
       maxChanges: number
@@ -110,11 +113,21 @@ export async function rotatePin(): Promise<{
 }> {
   const redis = getRedis()
   const pin = generatePin(await getPin())
-  const generation = await withSessionLock(async () => {
-    await redis.set(KEYS.pin, pin)
-    await redis.del(KEYS.activeSession, KEYS.locked, KEYS.pinFailuresGlobal)
-    return redis.incr(KEYS.pinGeneration)
-  })
+  const generation = await withSessionLock(async () =>
+    Number(
+      await redis.eval(
+        SCRIPTS.rotatePin,
+        [
+          KEYS.pin,
+          KEYS.pinGeneration,
+          KEYS.activeSession,
+          KEYS.locked,
+          KEYS.pinFailuresGlobal,
+        ],
+        [pin]
+      )
+    )
+  )
   await clearFailuresByPrefix(KEYS.pinFailuresIpPrefix)
   return { pin, generation }
 }
@@ -254,6 +267,17 @@ export function cooldownRemaining(
   return Math.max(0, Math.ceil((cooldownMs - elapsed) / 1000))
 }
 
+/**
+ * Identificador del turno para la pantalla: distingue un turno de otro sin
+ * exponer el id de sesión (que es la credencial de la cookie).
+ */
+function turnId(sessionId: string): string {
+  return createHash("sha256")
+    .update(`jukebox-turn:${sessionId}`)
+    .digest("base64url")
+    .slice(0, 16)
+}
+
 export async function getGuestStatus(
   sessionId: string | null
 ): Promise<GuestStatus> {
@@ -272,6 +296,7 @@ export async function getGuestStatus(
   const maxChanges = getConfig().MAX_CHANGES_PER_SESSION
   return {
     state: "active",
+    turn: turnId(session.sessionId),
     secondsLeft,
     changesLeft: Math.max(0, maxChanges - session.changesCount),
     maxChanges,
@@ -336,6 +361,10 @@ export async function attemptPin(
       const result = await startSessionIf(async () => {
         if (await getLock()) return "locked" as const
         if (!(await isEnabled())) return "disabled" as const
+        // Si la reserva venció mientras esperaba, el intento ya no tiene cupo.
+        if (!(await isReservationLive(ipKey, reservation.id))) {
+          return "busy" as const
+        }
         const current = await getPin()
         return current && pinMatches(candidate, current)
           ? null

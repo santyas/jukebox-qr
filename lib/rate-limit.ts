@@ -88,6 +88,19 @@ export async function settleAttempt(
   return { applied: Number(applied) === 1, failures: Number(failures) }
 }
 
+/** ¿La reserva `id` sigue vigente? Se mira justo antes de admitir un turno. */
+export async function isReservationLive(
+  key: string,
+  id: string
+): Promise<boolean> {
+  const live = await getRedis().eval(
+    SCRIPTS.reservationLive,
+    [inflightKey(key)],
+    [id, Date.now()]
+  )
+  return Number(live) === 1
+}
+
 /** Segundos hasta que se libera la ventana (mínimo 1). */
 export async function secondsUntilReset(key: string): Promise<number> {
   const ttl = await getRedis().ttl(key)

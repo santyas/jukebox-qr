@@ -68,6 +68,23 @@ describe("attemptPin", () => {
     })
   })
 
+  it("cada turno tiene un identificador opaco distinto (no es el id de sesión)", async () => {
+    const first = await jukebox.attemptPin("1.1.1.2", "123")
+    const second = await jukebox.attemptPin("1.1.1.2", "123")
+    if (!first.ok || !second.ok) throw new Error("sin ingreso")
+    const statusA = await jukebox.getGuestStatus(first.sessionId)
+    const statusB = await jukebox.getGuestStatus(second.sessionId)
+    expect(statusA.state).toBe("needs_pin") // lo desplazó el segundo
+    if (statusB.state !== "active") throw new Error("sin turno")
+    expect(statusB.turn).toMatch(/^[\w-]{8,}$/)
+    expect(statusB.turn).not.toContain(second.sessionId)
+    const again = await jukebox.attemptPin("1.1.1.2", "123")
+    if (!again.ok) throw new Error("sin ingreso")
+    const statusC = await jukebox.getGuestStatus(again.sessionId)
+    if (statusC.state !== "active") throw new Error("sin turno")
+    expect(statusC.turn).not.toBe(statusB.turn)
+  })
+
   it("un ingreso nuevo desplaza al pasajero anterior", async () => {
     const first = await jukebox.attemptPin("1.1.1.1", "123")
     const second = await jukebox.attemptPin("2.2.2.2", "123")
@@ -236,6 +253,17 @@ describe("attemptPin", () => {
     expect(second.generation).toBe(2)
     expect(await jukebox.getPin()).toBe(second.pin)
     expect(await jukebox.getPinGeneration()).toBe(2)
+  })
+
+  it("si la reserva vence mientras el PIN espera el lock, no se crea el turno", async () => {
+    const pin = await jukebox.ensurePin()
+    await mocks.redis.set(KEYS.sessionLock, "lock-de-otro")
+    const attempt = jukebox.attemptPin("10.0.0.4", pin)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    advance(31_000) // la reserva (30 s) venció mientras esperaba
+    await mocks.redis.del(KEYS.sessionLock)
+    expect(await attempt).toEqual({ ok: false, reason: "busy" })
+    expect(await jukebox.getActiveSession()).toBeNull()
   })
 
   it("no deja entrar si el jukebox está apagado", async () => {

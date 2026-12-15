@@ -195,6 +195,23 @@ export class FakeRedis {
         if (outcome === "ok") this.store.delete(failuresKey)
         return [1, failures()]
       }
+      case SCRIPTS.reservationLive: {
+        const expiry = this.members(key, Number(args[1]))[String(args[0])]
+        return expiry === undefined ? 0 : 1
+      }
+      case SCRIPTS.rotatePin: {
+        const [pinKey, generationKey, ...cleared] = keys as [
+          string,
+          string,
+          ...string[],
+        ]
+        this.store.set(pinKey, {
+          value: this.serialize(String(args[0])),
+          expiresAt: null,
+        })
+        for (const k of cleared) this.store.delete(k)
+        return this.addSync(generationKey, 1)
+      }
       default:
         throw new Error(`FakeRedis: script desconocido: ${script}`)
     }

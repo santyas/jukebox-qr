@@ -281,6 +281,25 @@ describe("PIN con la serialización real de Upstash", () => {
     })
   })
 
+  it("una lectura durante la rotación nunca ve el PIN nuevo con el número viejo", async () => {
+    const old = await jukebox.ensurePin()
+    const before = await jukebox.getPinGeneration()
+    const seen: string[] = []
+    let rotating = true
+    const reader = (async () => {
+      while (rotating) {
+        const { pin, generation } = await jukebox.getPinWithGeneration()
+        seen.push(`${pin}#${generation}`)
+      }
+    })()
+    const { pin, generation } = await jukebox.rotatePin()
+    rotating = false
+    await reader
+    for (const pair of seen) {
+      expect([`${old}#${before}`, `${pin}#${generation}`]).toContain(pair)
+    }
+  })
+
   it("rotar el PIN libera también las IPs que agotaron sus intentos", async () => {
     await getRedis().set(KEYS.pin, "123")
     for (let i = 0; i < 5; i++) {
