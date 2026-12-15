@@ -1,4 +1,6 @@
-import { SignJWT } from "jose"
+import { createHash } from "node:crypto"
+
+import { decodeJwt, SignJWT } from "jose"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const jar = vi.hoisted(() => new Map<string, string>())
@@ -12,6 +14,7 @@ vi.mock("next/headers", () => ({
 }))
 
 const auth = await import("@/lib/auth")
+const { resetConfigForTests } = await import("@/lib/config")
 
 beforeEach(() => jar.clear())
 
@@ -35,6 +38,37 @@ describe("sesión de admin", () => {
     // Token firmado bien pero emitido con otro ADMIN_SECRET.
     jar.set("jb_admin", await adminToken({ role: "admin", sv: "otro-secreto" }))
     expect(await auth.isAdmin()).toBe(false)
+  })
+
+  it("emitida con un ADMIN_SECRET, deja de valer al cambiarlo (la de invitado sigue)", async () => {
+    const original = process.env.ADMIN_SECRET
+    try {
+      await auth.setAdminCookie()
+      await auth.setGuestCookie("pasajero-1")
+      process.env.ADMIN_SECRET = "otra-contraseña-de-admin"
+      resetConfigForTests()
+      expect(await auth.isAdmin()).toBe(false)
+      expect(await auth.readGuestSessionId()).toBe("pasajero-1")
+    } finally {
+      process.env.ADMIN_SECRET = original
+      resetConfigForTests()
+    }
+  })
+
+  it("el contenido legible de la cookie no sirve para probar contraseñas", async () => {
+    await auth.setAdminCookie()
+    const payload = decodeJwt(jar.get("jb_admin")!)
+    const secret = process.env.ADMIN_SECRET!
+    // Con solo el secreto (sin SESSION_SECRET) no se puede recalcular nada del token.
+    const derivable = [
+      createHash("sha256").update(`jukebox-admin:${secret}`).digest("hex"),
+      createHash("sha256").update(secret).digest("hex"),
+    ]
+    for (const value of Object.values(payload)) {
+      for (const hash of derivable) {
+        expect(hash.startsWith(String(value))).toBe(false)
+      }
+    }
   })
 
   it("un token de admin sin versión del secreto no alcanza", async () => {

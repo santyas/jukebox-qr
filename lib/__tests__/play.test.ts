@@ -54,6 +54,20 @@ describe("playForSession", () => {
     expect(await mocks.redis.ttl(KEYS.activeSession)).toBe(15 * 60 - 60)
   })
 
+  it("si Spotify ya confirmó, un fallo al liberar el lock no convierte el cambio en error", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { SCRIPTS } = await import("@/lib/redis")
+    const evalOriginal = mocks.redis.eval.bind(mocks.redis)
+    vi.spyOn(mocks.redis, "eval").mockImplementation(
+      async (script: string, keys: string[], args: unknown[]) => {
+        if (script === SCRIPTS.releaseLock) throw new Error("ECONNRESET")
+        return evalOriginal(script, keys, args)
+      }
+    )
+    expect(await playForSession(sessionId, "camionero")).toEqual({ ok: true })
+    expect(await jukebox.getActiveSession()).toMatchObject({ changesCount: 1 })
+  })
+
   it("exige 20 segundos entre cambios", async () => {
     await playForSession(sessionId, "camionero")
     advance(5_000)

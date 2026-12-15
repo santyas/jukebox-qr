@@ -27,6 +27,16 @@ describe("logError", () => {
     expect(message.length).toBeLessThanOrEqual(320)
   })
 
+  it("no escribe el cuerpo que Upstash copia cuando no puede parsear la respuesta", () => {
+    const error = new Error(
+      'Unable to parse response body: {"result":"{\\"refresh_token\\":\\"AQ-secreto'
+    )
+    error.name = "UpstashJSONParseError"
+    const message = safeErrorMessage(error)
+    expect(message).not.toContain("secreto")
+    expect(message).toContain("UpstashJSONParseError")
+  })
+
   it("acepta cualquier cosa que se tire, no solo Error", () => {
     expect(safeErrorMessage("texto suelto")).toBe("texto suelto")
     expect(safeErrorMessage(undefined)).toBe("undefined")

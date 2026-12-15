@@ -168,10 +168,10 @@ describe("PIN con la serialización real de Upstash", () => {
         jukebox.attemptPin("198.51.100.2", String(200 + i))
       )
     )
-    // Cada intento comparado contra el PIN real (y fallido) suma un fallo global.
-    expect(
-      await getRedis().get<number>(KEYS.pinFailuresGlobal)
-    ).toBeLessThanOrEqual(5)
+    // Cada intento comparado contra el PIN real (y fallido) suma un fallo
+    // global: exactamente el límite, ni más (concurrencia) ni menos (reservas
+    // que rechazan intentos legítimos).
+    expect(await getRedis().get<number>(KEYS.pinFailuresGlobal)).toBe(5)
   })
 
   it("rotar el PIN libera también las IPs que agotaron sus intentos", async () => {
@@ -221,11 +221,8 @@ describe("login de admin", () => {
         )
       )
     )
-    const evaluated = responses.filter((r) => r.status === 401).length
-    expect(evaluated).toBeLessThanOrEqual(5)
-    expect(responses.filter((r) => r.status === 429).length).toBe(
-      15 - evaluated
-    )
+    expect(responses.filter((r) => r.status === 401).length).toBe(5)
+    expect(responses.filter((r) => r.status === 429).length).toBe(10)
   })
 })
 

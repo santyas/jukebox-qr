@@ -136,7 +136,10 @@ async function requestToken(body: URLSearchParams): Promise<TokenResponse> {
     const body = (await response.json().catch(() => null)) as {
       error?: unknown
     } | null
-    const reason = typeof body?.error === "string" ? body.error : "desconocido"
+    const reason =
+      typeof body?.error === "string" && /^[a-z_]{1,40}$/.test(body.error)
+        ? body.error
+        : "desconocido"
     throw new SpotifyError(
       "auth",
       `Spotify rechazó el token (${response.status}): ${reason}`,

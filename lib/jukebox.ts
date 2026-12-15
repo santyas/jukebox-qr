@@ -3,6 +3,7 @@ import "server-only"
 import { randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 
 import { getConfig } from "@/lib/config"
+import { logWarning } from "@/lib/log"
 import { onGlobalLockout } from "@/lib/notify"
 import {
   clearFailures,
@@ -140,8 +141,11 @@ export async function withSessionLock<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } finally {
-    // Atómico: si el lock venció y lo tomó otro, no se le borra.
-    await redis.eval(SCRIPTS.releaseLock, [KEYS.sessionLock], [token])
+    // Atómico: si el lock venció y lo tomó otro, no se le borra. Si falla, el
+    // lock vence solo (LOCK_TTL_MS) y lo ya hecho no se informa como error.
+    await redis
+      .eval(SCRIPTS.releaseLock, [KEYS.sessionLock], [token])
+      .catch((error: unknown) => logWarning("Liberar el lock", error))
   }
 }
 
