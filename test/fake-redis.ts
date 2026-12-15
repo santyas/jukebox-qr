@@ -3,6 +3,8 @@
  * (de)serialización automática que @upstash/redis: los valores no-string se
  * guardan como JSON y al leer se intenta JSON.parse.
  */
+import { SCRIPTS } from "@/lib/redis"
+
 type Entry = { value: string; expiresAt: number | null }
 
 type SetOptions = {
@@ -85,13 +87,57 @@ export class FakeRedis {
     return count
   }
 
-  /** Escribe el valor crudo, como lo dejaría otra herramienta. */
+  /**
+   * Los scripts de `SCRIPTS` (lib/redis.ts), reimplementados en JS. La versión
+   * Lua real la prueban los tests de integración contra Redis.
+   */
+  async eval(
+    script: string,
+    keys: string[],
+    args: unknown[]
+  ): Promise<unknown> {
+    const [key] = keys as [string]
+    switch (script) {
+      case SCRIPTS.releaseLock: {
+        const entry = this.entry(key)
+        if (entry?.value !== String(args[0])) return 0
+        return this.del(key)
+      }
+      case SCRIPTS.saveSessionIfOwner: {
+        const entry = this.entry(key)
+        if (!entry || !entry.value.includes(String(args[0]))) return 0
+        entry.value = String(args[1])
+        return 1
+      }
+      case SCRIPTS.incrWindow: {
+        const count = await this.incr(key)
+        if ((await this.ttl(key)) < 0) await this.expire(key, Number(args[0]))
+        return count
+      }
+      default:
+        throw new Error(`FakeRedis: script desconocido: ${script}`)
+    }
+  }
+
+  /** SCAN de una sola pasada, con `match` de prefijo (`prefijo*`). */
+  async scan(
+    _cursor: string | number,
+    options: { match?: string; count?: number } = {}
+  ): Promise<[string, string[]]> {
+    const prefix = options.match?.replace(/\*$/, "") ?? ""
+    const keys = [...this.store.keys()].filter(
+      (key) => this.entry(key) && key.startsWith(prefix)
+    )
+    return ["0", keys]
+  }
+
   /** Claves vivas (para afirmar que algo no escribió nada). */
   size(): number {
     for (const key of [...this.store.keys()]) this.entry(key)
     return this.store.size
   }
 
+  /** Escribe el valor crudo, como lo dejaría otra herramienta. */
   rawSet(key: string, value: string) {
     this.store.set(key, { value, expiresAt: null })
   }

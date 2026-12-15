@@ -1,6 +1,6 @@
 import "server-only"
 
-import { getRedis } from "@/lib/redis"
+import { getRedis, SCRIPTS } from "@/lib/redis"
 
 /** Cantidad de fallos registrados en la ventana actual. */
 export async function getFailureCount(key: string): Promise<number> {
@@ -9,21 +9,18 @@ export async function getFailureCount(key: string): Promise<number> {
 }
 
 /**
- * Suma un fallo a una ventana fija. El primer fallo crea la key con TTL;
- * INCR conserva ese TTL, así que la ventana no se reinicia con cada fallo.
+ * Suma un fallo a una ventana fija y devuelve el total. El primer fallo le
+ * pone el TTL y los siguientes lo conservan, así que la ventana no se reinicia.
+ * Es un solo script atómico: no queda un contador sin vencimiento si el pedido
+ * se corta en el medio.
  */
 export async function registerFailure(
   key: string,
   windowSeconds: number
 ): Promise<number> {
-  const redis = getRedis()
-  await redis.set(key, 0, { nx: true, ex: windowSeconds })
-  const count = await redis.incr(key)
-  if (count === 1) {
-    // Por si la key venció entre el SET y el INCR.
-    await redis.expire(key, windowSeconds)
-  }
-  return count
+  return Number(
+    await getRedis().eval(SCRIPTS.incrWindow, [key], [windowSeconds])
+  )
 }
 
 /** Segundos hasta que se libera la ventana (mínimo 1). */
@@ -34,4 +31,18 @@ export async function secondsUntilReset(key: string): Promise<number> {
 
 export async function clearFailures(key: string): Promise<void> {
   await getRedis().del(key)
+}
+
+/** Borra todas las ventanas que empiezan con `prefix` (por ejemplo, todas las IPs). */
+export async function clearFailuresByPrefix(prefix: string): Promise<void> {
+  const redis = getRedis()
+  let cursor: string | number = "0"
+  do {
+    const [next, keys]: [string | number, string[]] = await redis.scan(cursor, {
+      match: `${prefix}*`,
+      count: 100,
+    })
+    if (keys.length > 0) await redis.del(...keys)
+    cursor = next
+  } while (String(cursor) !== "0")
 }

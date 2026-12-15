@@ -6,11 +6,12 @@ import { getConfig } from "@/lib/config"
 import { onGlobalLockout } from "@/lib/notify"
 import {
   clearFailures,
+  clearFailuresByPrefix,
   getFailureCount,
   registerFailure,
   secondsUntilReset,
 } from "@/lib/rate-limit"
-import { getRedis, KEYS } from "@/lib/redis"
+import { getRedis, KEYS, SCRIPTS } from "@/lib/redis"
 
 export type ActiveSession = {
   sessionId: string
@@ -71,14 +72,19 @@ export async function ensurePin(): Promise<string> {
 }
 
 /**
- * PIN nuevo: expulsa la sesión activa y levanta el bloqueo global
- * (el PIN anterior quedó expuesto o ya no corresponde).
+ * PIN nuevo: expulsa la sesión activa, levanta el bloqueo global y libera las
+ * IPs que habían agotado sus intentos (el PIN anterior quedó expuesto o ya no
+ * corresponde). Se hace dentro del lock de sesión, así que un ingreso que
+ * estaba esperando vuelve a comparar contra el PIN nuevo.
  */
 export async function regeneratePin(): Promise<string> {
   const redis = getRedis()
   const pin = generatePin(await getPin())
-  await redis.set(KEYS.pin, pin)
-  await redis.del(KEYS.activeSession, KEYS.locked, KEYS.pinFailuresGlobal)
+  await withSessionLock(async () => {
+    await redis.set(KEYS.pin, pin)
+    await redis.del(KEYS.activeSession, KEYS.locked, KEYS.pinFailuresGlobal)
+  })
+  await clearFailuresByPrefix(KEYS.pinFailuresIpPrefix)
   return pin
 }
 
@@ -106,7 +112,10 @@ export async function getLock(): Promise<LockState | null> {
 
 // ---------- Sesión única ----------
 
-const LOCK_TTL_MS = 8000
+// Más largo que el peor caso de una acción con Spotify (renovar el token y
+// reproducir, con reintento en otro dispositivo, todo con timeout). Aun si se
+// excede, la sesión solo la guarda su titular (saveSessionKeepingTtl).
+const LOCK_TTL_MS = 30_000
 const LOCK_RETRY_MS = 150
 const LOCK_MAX_WAIT_MS = 5000
 
@@ -131,9 +140,8 @@ export async function withSessionLock<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } finally {
-    if ((await redis.get(KEYS.sessionLock)) === token) {
-      await redis.del(KEYS.sessionLock)
-    }
+    // Atómico: si el lock venció y lo tomó otro, no se le borra.
+    await redis.eval(SCRIPTS.releaseLock, [KEYS.sessionLock], [token])
   }
 }
 
@@ -143,32 +151,51 @@ export async function getActiveSession(): Promise<ActiveSession | null> {
 
 /** Crea una sesión nueva y desplaza a la anterior. */
 export async function startSession(): Promise<string> {
-  const sessionId = randomUUID()
-  const session: ActiveSession = {
-    sessionId,
-    changesCount: 0,
-    lastChangeAt: null,
-  }
-  await withSessionLock(() =>
-    getRedis().set(KEYS.activeSession, session, {
-      ex: getConfig().GUEST_SESSION_MINUTES * 60,
-    })
-  )
-  return sessionId
+  const result = await startSessionIf(async () => null)
+  return result.sessionId!
 }
 
 /**
- * Guarda la sesión conservando su TTL. Con `xx`, si la sesión fue expulsada
- * o venció mientras tanto, no se vuelve a crear.
+ * Como `startSession`, pero `admit` se evalúa dentro del lock y puede
+ * rechazar el ingreso con un motivo (por ejemplo, el dueño rotó el PIN o
+ * apagó el jukebox mientras el pedido esperaba el lock).
+ */
+export async function startSessionIf<Reason extends string>(
+  admit: () => Promise<Reason | null>
+): Promise<
+  | { sessionId: string; rejected?: never }
+  | { sessionId?: never; rejected: Reason }
+> {
+  return withSessionLock(async () => {
+    const rejected = await admit()
+    if (rejected) return { rejected }
+    const sessionId = randomUUID()
+    const session: ActiveSession = {
+      sessionId,
+      changesCount: 0,
+      lastChangeAt: null,
+    }
+    await getRedis().set(KEYS.activeSession, session, {
+      ex: getConfig().GUEST_SESSION_MINUTES * 60,
+    })
+    return { sessionId }
+  })
+}
+
+/**
+ * Guarda la sesión conservando su TTL, solo si la clave sigue siendo de ese
+ * turno: si lo expulsaron, venció o ya entró otro pasajero, no se toca nada.
+ * Es atómico (compare-and-set en Lua).
  */
 export async function saveSessionKeepingTtl(
   session: ActiveSession
 ): Promise<boolean> {
-  const result = await getRedis().set(KEYS.activeSession, session, {
-    xx: true,
-    keepTtl: true,
-  })
-  return result === "OK"
+  const saved = await getRedis().eval(
+    SCRIPTS.saveSessionIfOwner,
+    [KEYS.activeSession],
+    [`"sessionId":"${session.sessionId}"`, JSON.stringify(session)]
+  )
+  return Number(saved) === 1
 }
 
 export async function kickSession(): Promise<void> {
@@ -231,29 +258,52 @@ export async function attemptPin(
   if (lock) return { ok: false, reason: "locked" }
   if (!enabled) return { ok: false, reason: "disabled" }
 
-  const ipKey = KEYS.pinFailuresIp(ip)
-  if ((await getFailureCount(ipKey)) >= config.PIN_MAX_FAILURES_PER_IP) {
-    return {
-      ok: false,
-      reason: "rate_limited",
-      retryAfter: await secondsUntilReset(ipKey),
-    }
-  }
-
   const pin = await getPin()
   if (!pin) return { ok: false, reason: "not_configured" }
 
-  if (pinMatches(candidate, pin)) {
-    await clearFailures(ipKey)
-    return { ok: true, sessionId: await startSession() }
+  const ipKey = KEYS.pinFailuresIp(ip)
+  const windowSeconds = config.PIN_FAILURE_WINDOW_MINUTES * 60
+  const rateLimited = async (): Promise<PinAttemptResult> => ({
+    ok: false,
+    reason: "rate_limited",
+    retryAfter: await secondsUntilReset(ipKey),
+  })
+  if ((await getFailureCount(ipKey)) >= config.PIN_MAX_FAILURES_PER_IP) {
+    return rateLimited()
   }
 
-  const windowSeconds = config.PIN_FAILURE_WINDOW_MINUTES * 60
-  const [ipFailures, globalFailures] = await Promise.all([
-    registerFailure(ipKey, windowSeconds),
-    registerFailure(KEYS.pinFailuresGlobal, windowSeconds),
-  ])
+  // El intento reserva su lugar ANTES de comparar: con pedidos simultáneos,
+  // una IP no puede comparar más PINs que su límite. Si acierta, se libera.
+  const attempt = await registerFailure(ipKey, windowSeconds)
+  if (attempt > config.PIN_MAX_FAILURES_PER_IP) return rateLimited()
 
+  if (pinMatches(candidate, pin)) {
+    await clearFailures(ipKey)
+    // Se vuelve a mirar dentro del lock: el dueño pudo rotar el PIN, apagar o
+    // bloquear mientras este pedido esperaba.
+    const result = await startSessionIf(async () => {
+      if (await getLock()) return "locked" as const
+      if (!(await isEnabled())) return "disabled" as const
+      const current = await getPin()
+      return current && pinMatches(candidate, current)
+        ? null
+        : ("wrong_pin" as const)
+    })
+    if (result.sessionId) return { ok: true, sessionId: result.sessionId }
+    if (result.rejected === "wrong_pin") {
+      return {
+        ok: false,
+        reason: "wrong_pin",
+        attemptsLeft: config.PIN_MAX_FAILURES_PER_IP,
+      }
+    }
+    return { ok: false, reason: result.rejected! }
+  }
+
+  const globalFailures = await registerFailure(
+    KEYS.pinFailuresGlobal,
+    windowSeconds
+  )
   if (globalFailures >= config.GLOBAL_LOCKOUT_THRESHOLD) {
     const lockState: LockState = {
       lockedAt: Date.now(),
@@ -266,16 +316,10 @@ export async function attemptPin(
     return { ok: false, reason: "locked" }
   }
 
-  if (ipFailures >= config.PIN_MAX_FAILURES_PER_IP) {
-    return {
-      ok: false,
-      reason: "rate_limited",
-      retryAfter: await secondsUntilReset(ipKey),
-    }
-  }
+  if (attempt >= config.PIN_MAX_FAILURES_PER_IP) return rateLimited()
   return {
     ok: false,
     reason: "wrong_pin",
-    attemptsLeft: config.PIN_MAX_FAILURES_PER_IP - ipFailures,
+    attemptsLeft: config.PIN_MAX_FAILURES_PER_IP - attempt,
   }
 }

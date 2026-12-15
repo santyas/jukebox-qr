@@ -134,6 +134,29 @@ describe("attemptPin", () => {
     expect((await jukebox.attemptPin("10.0.1.1", pin)).ok).toBe(true)
   })
 
+  it("al terminar de rotar el PIN no queda ningún turno abierto con el viejo", async () => {
+    const old = await jukebox.ensurePin()
+    await mocks.redis.set(KEYS.sessionLock, "lock-de-otro")
+    // Los dos esperan el lock: un ingreso con el PIN viejo y la rotación.
+    const attempt = jukebox.attemptPin("10.0.0.9", old)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const rotation = jukebox.regeneratePin()
+    await mocks.redis.del(KEYS.sessionLock)
+    await Promise.all([attempt, rotation])
+    expect(await jukebox.getActiveSession()).toBeNull()
+  })
+
+  it("un PIN correcto que espera el lock no entra si el jukebox se apagó", async () => {
+    const pin = await jukebox.ensurePin()
+    await mocks.redis.set(KEYS.sessionLock, "lock-de-otro")
+    const attempt = jukebox.attemptPin("10.0.0.9", pin)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await jukebox.setEnabled(false)
+    await mocks.redis.del(KEYS.sessionLock)
+    expect(await attempt).toEqual({ ok: false, reason: "disabled" })
+    expect(await jukebox.getActiveSession()).toBeNull()
+  })
+
   it("no deja entrar si el jukebox está apagado", async () => {
     await jukebox.setEnabled(false)
     expect(await jukebox.attemptPin("1.1.1.1", "123")).toEqual({

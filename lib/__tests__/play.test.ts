@@ -137,6 +137,26 @@ describe("playForSession", () => {
   })
 })
 
+describe("al confirmarse y al esperar el lock", () => {
+  it("la espera se cuenta desde que Spotify confirma, no desde el toque", async () => {
+    mocks.playContext.mockImplementation(async () => advance(5_000))
+    await playForSession(sessionId, "camionero")
+    expect(await jukebox.getActiveSession()).toMatchObject({
+      lastChangeAt: Date.now(),
+    })
+  })
+
+  it("si el dueño apaga mientras el pedido espera el lock, no se reproduce", async () => {
+    await mocks.redis.set(KEYS.sessionLock, "lock-de-otro")
+    const pending = playForSession(sessionId, "camionero")
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await jukebox.setEnabled(false)
+    await mocks.redis.del(KEYS.sessionLock)
+    expect(await pending).toEqual({ ok: false, reason: "disabled" })
+    expect(mocks.playContext).not.toHaveBeenCalled()
+  })
+})
+
 describe("skipForSession", () => {
   it("pasa de tema sin descontar cambios pero arranca la espera", async () => {
     expect(await skipForSession(sessionId, "next")).toEqual({ ok: true })

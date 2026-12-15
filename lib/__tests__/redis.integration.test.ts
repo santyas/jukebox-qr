@@ -81,7 +81,26 @@ describe("lock de sesión (SET NX PX)", () => {
   })
 })
 
-describe("sesión con SET XX KEEPTTL", () => {
+describe("sesión: solo su titular la guarda (compare-and-set)", () => {
+  it("una acción que termina después de vencer el lock no pisa el turno siguiente", async () => {
+    const a = await jukebox.startSession()
+    let b = ""
+    mocks.playContext.mockImplementation(async () => {
+      // El lock venció mientras se esperaba a Spotify y otro pasajero entró.
+      await getRedis().del(KEYS.sessionLock)
+      b = await jukebox.startSession()
+    })
+    await playForSession(a, "camionero")
+    expect((await jukebox.getActiveSession())?.sessionId).toBe(b)
+  })
+
+  it("liberar el lock no borra el lock que tomó otro", async () => {
+    await jukebox.withSessionLock(async () => {
+      await getRedis().set(KEYS.sessionLock, "lock-de-otro")
+    })
+    expect(await getRedis().get(KEYS.sessionLock)).toBe("lock-de-otro")
+  })
+
   it("guardar un cambio no reinicia el vencimiento del turno", async () => {
     await jukebox.startSession()
     await getRedis().expire(KEYS.activeSession, 5)
@@ -103,7 +122,17 @@ describe("sesión con SET XX KEEPTTL", () => {
   })
 })
 
-describe("ventana de fallos (SET NX EX + INCR)", () => {
+describe("ventana de fallos (INCR con TTL atómico)", () => {
+  it("un contador que quedó sin vencimiento lo recupera en el próximo fallo", async () => {
+    // Estado que dejaba un corte entre INCR y EXPIRE.
+    const key = KEYS.pinFailuresIp("203.0.113.9")
+    await getRedis().set(key, 3)
+    expect(await registerFailure(key, 60)).toBe(4)
+    const ttl = await getRedis().ttl(key)
+    expect(ttl).toBeGreaterThan(0)
+    expect(ttl).toBeLessThanOrEqual(60)
+  })
+
   it("cuenta exacto con pedidos simultáneos y la ventana no se reinicia", async () => {
     const key = KEYS.pinFailuresIp("203.0.113.7")
     const counts = await Promise.all(
@@ -132,24 +161,32 @@ describe("PIN con la serialización real de Upstash", () => {
     }
   )
 
-  // Falla conocida (hallazgo J1): attemptPin lee el contador antes de sumarlo,
-  // así que los intentos simultáneos de una IP pasan todos el chequeo. El tope
-  // real lo pone el bloqueo global. Al arreglarlo, sacar `.fails`.
-  it.fails(
-    "una IP no puede probar más PINs que su límite aunque los mande a la vez",
-    async () => {
-      await getRedis().set(KEYS.pin, "123")
-      await Promise.all(
-        Array.from({ length: 15 }, (_, i) =>
-          jukebox.attemptPin("198.51.100.2", String(200 + i))
-        )
+  it("una IP no puede probar más PINs que su límite aunque los mande a la vez", async () => {
+    await getRedis().set(KEYS.pin, "123")
+    await Promise.all(
+      Array.from({ length: 15 }, (_, i) =>
+        jukebox.attemptPin("198.51.100.2", String(200 + i))
       )
-      // Cada intento comparado contra el PIN real suma un fallo a la IP.
-      expect(
-        await getRedis().get<number>(KEYS.pinFailuresIp("198.51.100.2"))
-      ).toBeLessThanOrEqual(5)
+    )
+    // Cada intento comparado contra el PIN real (y fallido) suma un fallo global.
+    expect(
+      await getRedis().get<number>(KEYS.pinFailuresGlobal)
+    ).toBeLessThanOrEqual(5)
+  })
+
+  it("rotar el PIN libera también las IPs que agotaron sus intentos", async () => {
+    await getRedis().set(KEYS.pin, "123")
+    for (let i = 0; i < 5; i++) {
+      await jukebox.attemptPin("198.51.100.3", "999")
     }
-  )
+    expect(await jukebox.attemptPin("198.51.100.3", "123")).toMatchObject({
+      reason: "rate_limited",
+    })
+    const pin = await jukebox.regeneratePin()
+    expect(await jukebox.attemptPin("198.51.100.3", pin)).toMatchObject({
+      ok: true,
+    })
+  })
 
   it("el bloqueo global avisa una sola vez con intentos simultáneos", async () => {
     await getRedis().set(KEYS.pin, "123")
@@ -164,6 +201,31 @@ describe("PIN con la serialización real de Upstash", () => {
       ok: false,
       reason: "locked",
     })
+  })
+})
+
+describe("login de admin", () => {
+  it("una IP no puede probar más contraseñas que su límite aunque las mande a la vez", async () => {
+    const { POST } = await import("@/app/api/admin/login/route")
+    const responses = await Promise.all(
+      Array.from({ length: 15 }, (_, i) =>
+        POST(
+          new Request("http://127.0.0.1:3000/api/admin/login", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-forwarded-for": "198.51.100.50",
+            },
+            body: JSON.stringify({ secret: `incorrecta-${i}` }),
+          })
+        )
+      )
+    )
+    const evaluated = responses.filter((r) => r.status === 401).length
+    expect(evaluated).toBeLessThanOrEqual(5)
+    expect(responses.filter((r) => r.status === 429).length).toBe(
+      15 - evaluated
+    )
   })
 })
 
