@@ -11,7 +11,11 @@ import { PinPad } from "@/components/jukebox/pin-pad"
 import { StatusMessage } from "@/components/jukebox/status-message"
 import { Button } from "@/components/ui/button"
 import { findPlaylist } from "@/config/playlists"
-import { formatClock, useCountdown } from "@/hooks/use-countdown"
+import {
+  formatClock,
+  useCountdown,
+  type CountdownWindow,
+} from "@/hooks/use-countdown"
 import { usePolling } from "@/hooks/use-polling"
 import type { GuestStatus } from "@/lib/jukebox"
 import type { NowPlaying } from "@/lib/spotify"
@@ -121,18 +125,22 @@ function ActiveJukebox({
     text: string
   } | null>(null)
   // Cooldown informado por un 429 (por si el reloj local quedó atrasado).
-  const [cooldownOverride, setCooldownOverride] = useState<number | null>(null)
+  const [cooldownOverride, setCooldownOverride] =
+    useState<CountdownWindow | null>(null)
 
-  const sessionEnd = syncedAt + status.secondsLeft * 1000
-  const serverCooldownEnd =
-    status.cooldownSeconds > 0 ? syncedAt + status.cooldownSeconds * 1000 : null
-  const cooldownEnd =
-    cooldownOverride !== null && cooldownOverride > (serverCooldownEnd ?? 0)
+  const session = { start: syncedAt, end: syncedAt + status.secondsLeft * 1000 }
+  const serverCooldown =
+    status.cooldownSeconds > 0
+      ? { start: syncedAt, end: syncedAt + status.cooldownSeconds * 1000 }
+      : null
+  const cooldownWindow =
+    cooldownOverride !== null &&
+    cooldownOverride.end > (serverCooldown?.end ?? 0)
       ? cooldownOverride
-      : serverCooldownEnd
+      : serverCooldown
 
-  const secondsLeft = useCountdown(sessionEnd, () => void onRefresh())
-  const cooldown = useCountdown(cooldownEnd)
+  const secondsLeft = useCountdown(session, () => void onRefresh())
+  const cooldown = useCountdown(cooldownWindow)
   const exhausted = status.changesLeft === 0
 
   const runAction = async (
@@ -165,13 +173,18 @@ function ActiveJukebox({
               : "Tu turno terminó o lo tomó otro pasajero."
           )
           return
-        case 429:
-          setCooldownOverride(Date.now() + (data.retryAfter ?? 5) * 1000)
+        case 429: {
+          const now = Date.now()
+          setCooldownOverride({
+            start: now,
+            end: now + (data.retryAfter ?? 5) * 1000,
+          })
           setFeedback({
             tone: "error",
             text: "Esperá unos segundos entre cambios.",
           })
           return
+        }
         case 502:
           setFeedback({ tone: "error", text: spotifyErrorMessage(data.code) })
           return

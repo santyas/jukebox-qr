@@ -5,7 +5,11 @@ import { useCallback, useEffect, useState } from "react"
 
 import { Brand } from "@/components/jukebox/brand"
 import { Button } from "@/components/ui/button"
-import { formatClock, useCountdown } from "@/hooks/use-countdown"
+import {
+  formatClock,
+  useCountdown,
+  type CountdownWindow,
+} from "@/hooks/use-countdown"
 import type { GuestStatus } from "@/lib/jukebox"
 import { cn } from "@/lib/utils"
 
@@ -22,7 +26,7 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
   const [digits, setDigits] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [blockedUntil, setBlockedUntil] = useState<number | null>(null)
+  const [blockedUntil, setBlockedUntil] = useState<CountdownWindow | null>(null)
   const blockedFor = useCountdown(blockedUntil, () => setBlockedUntil(null))
   const blocked = blockedUntil !== null && blockedFor > 0
 
@@ -48,7 +52,11 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
               : `PIN incorrecto. Te quedan ${data.attemptsLeft} intentos.`
           )
         } else if (response.status === 429) {
-          setBlockedUntil(Date.now() + (data.retryAfter ?? 60) * 1000)
+          const now = Date.now()
+          setBlockedUntil({
+            start: now,
+            end: now + (data.retryAfter ?? 60) * 1000,
+          })
           setError("Demasiados intentos.")
         } else if (response.status === 503) {
           onUnavailable()
