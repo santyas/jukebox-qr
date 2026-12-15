@@ -42,4 +42,13 @@ describe("RequestOrder", () => {
     order.wrote()
     expect(order.isFresh(order.beginRead())).toBe(true)
   })
+
+  it("sabe si después de una escritura ya se mostró una lectura más nueva", () => {
+    const order = new RequestOrder()
+    const mark = order.mark()
+    order.wrote()
+    expect(order.appliedAfter(mark)).toBe(false)
+    expect(order.accept(order.beginRead())).toBe(true)
+    expect(order.appliedAfter(mark)).toBe(true)
+  })
 })

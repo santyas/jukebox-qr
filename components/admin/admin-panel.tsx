@@ -102,6 +102,9 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
   ): Promise<Response | null> => {
     setBusy(key)
     setError(null)
+    // Lecturas que salgan desde acá pueden traer algo más nuevo que esta
+    // escritura (otra pestaña que rotó el PIN mientras tanto).
+    const mark = order.mark()
     try {
       const response = await fetch(input, {
         ...init,
@@ -113,18 +116,22 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
         return null
       }
       order.wrote()
-      if (confirmed) {
-        const body: unknown = await response
-          .clone()
-          .json()
-          .catch(() => null)
-        const patch = confirmed(body)
-        setSnapshot((current) => ({
-          ...current,
-          state: { ...current.state, ...patch },
-        }))
-      }
+      const body: unknown = confirmed
+        ? await response
+            .clone()
+            .json()
+            .catch(() => null)
+        : null
       if (!(await refresh())) {
+        // Solo si no se mostró nada más nuevo (por ejemplo, un PIN que se
+        // rotó desde otra pestaña): lo confirmado le gana al panel viejo.
+        if (confirmed && !order.appliedAfter(mark)) {
+          const patch = confirmed(body)
+          setSnapshot((current) => ({
+            ...current,
+            state: { ...current.state, ...patch },
+          }))
+        }
         setError(
           "El cambio se hizo, pero no pudimos actualizar el panel. Recargá la página."
         )

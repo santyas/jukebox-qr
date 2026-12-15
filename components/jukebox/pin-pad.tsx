@@ -24,7 +24,7 @@ type Props = {
   notice: string | null
   gate: PinGate | null
   onSuccess: (status: GuestStatus) => void
-  onUnavailable: () => void
+  onUnavailable: (reason?: string) => void
 }
 
 export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
@@ -84,7 +84,7 @@ export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
         } else if (response.status === 503 && data.reason === "busy") {
           setError("Hay mucha gente entrando a la vez. Probá de nuevo.")
         } else if (response.status === 503) {
-          onUnavailable()
+          onUnavailable(data.reason)
         } else {
           setError("No pudimos verificar el PIN. Probá de nuevo.")
         }
@@ -101,13 +101,16 @@ export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
   const press = useCallback(
     (key: string) => {
       if (pending || blocked || digits.length >= PIN_LENGTH) return
+      // La liberación se consume una vez: el reloj viejo deja de correr y no
+      // borra después el feedback de los intentos nuevos.
+      if (released) setBlockedUntil(null)
       setError(null)
       setInfo(null)
       const next = digits + key
       setDigits(next)
       if (next.length === PIN_LENGTH) void submit(next)
     },
-    [digits, pending, blocked, submit]
+    [digits, pending, blocked, released, submit]
   )
 
   const erase = useCallback(() => {

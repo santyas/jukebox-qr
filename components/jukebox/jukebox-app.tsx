@@ -92,6 +92,16 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
 
   usePolling(refresh, POLL_MS, { immediate: true })
 
+  // Un 409 dice que el turno no tiene más cambios: se refleja solo si la
+  // pantalla sigue en ese turno (si ya terminó, el 409 llegó tarde).
+  const markExhausted = useCallback(() => {
+    setSnapshot((current) =>
+      current.status.state === "active"
+        ? { ...current, status: { ...current.status, changesLeft: 0 } }
+        : current
+    )
+  }, [])
+
   const endTurn = useCallback(
     (message: string, { reenter = false } = {}) => {
       reentering.current = reenter
@@ -118,7 +128,13 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
           applyWrite(next)
           void refresh()
         }}
-        onUnavailable={() => void refresh()}
+        onUnavailable={(reason) => {
+          // Apagado o bloqueado ya confirmado: se muestra sin esperar al GET.
+          if (reason === "disabled" || reason === "locked") {
+            applyWrite({ state: reason })
+          }
+          void refresh()
+        }}
       />
     )
   }
@@ -131,6 +147,7 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
       onStatus={applyWrite}
       onRefresh={refresh}
       onEndTurn={endTurn}
+      onExhausted={markExhausted}
     />
   )
 }
@@ -142,6 +159,7 @@ type ActiveProps = {
   onStatus: (status: GuestStatus) => void
   onRefresh: () => Promise<void>
   onEndTurn: (message: string, options?: { reenter?: boolean }) => void
+  onExhausted: () => void
 }
 
 function ActiveJukebox({
@@ -151,6 +169,7 @@ function ActiveJukebox({
   onStatus,
   onRefresh,
   onEndTurn,
+  onExhausted,
 }: ActiveProps) {
   const [pendingId, setPendingId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{
@@ -210,7 +229,7 @@ function ActiveJukebox({
         case 409:
           // Se agotaron los cambios (quizás en otra pestaña): el turno sigue.
           // Se refleja ya, sin esperar a que el refresco llegue con mala señal.
-          onStatus({ ...status, changesLeft: 0 })
+          onExhausted()
           setFeedback({
             tone: "error",
             text: "Usaste todos tus cambios de playlist. Podés seguir pasando temas.",

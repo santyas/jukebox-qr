@@ -23,6 +23,16 @@ export class RequestOrder {
     this.writes += 1
   }
 
+  /** Marca el momento actual, para preguntar después con `appliedAfter`. */
+  mark(): number {
+    return this.reads
+  }
+
+  /** ¿Se aplicó alguna lectura que empezó después de la marca? */
+  appliedAfter(mark: number): boolean {
+    return this.lastApplied > mark
+  }
+
   isFresh(ticket: Ticket): boolean {
     return ticket.writes === this.writes && ticket.read > this.lastApplied
   }
