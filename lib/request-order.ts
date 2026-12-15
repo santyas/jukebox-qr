@@ -1,15 +1,19 @@
+type Ticket = { read: number; writes: number }
+
 /**
  * Decide si la respuesta de una lectura (un poll) todavía vale. No vale si
- * después de empezarla arrancó otra lectura o terminó una escritura (un login,
- * un cambio, un PIN nuevo): con mala señal, un poll viejo que llega tarde no
- * puede deshacer lo que el usuario acaba de ver.
+ * después de empezarla terminó una escritura (un login, un cambio, un PIN
+ * nuevo) o si ya se aplicó una lectura que empezó después. Una lectura nueva
+ * en vuelo no invalida a la anterior: con mala señal, si cada poll tarda más
+ * que el intervalo, cada respuesta igual se aplica cuando llega.
  */
 export class RequestOrder {
   private reads = 0
   private writes = 0
+  private lastApplied = 0
 
   /** Marca el inicio de una lectura; devuelve su ticket. */
-  beginRead(): { read: number; writes: number } {
+  beginRead(): Ticket {
     this.reads += 1
     return { read: this.reads, writes: this.writes }
   }
@@ -19,7 +23,14 @@ export class RequestOrder {
     this.writes += 1
   }
 
-  isFresh(ticket: { read: number; writes: number }): boolean {
-    return ticket.read === this.reads && ticket.writes === this.writes
+  isFresh(ticket: Ticket): boolean {
+    return ticket.writes === this.writes && ticket.read > this.lastApplied
+  }
+
+  /** Si la lectura vale, la registra como la última aplicada. */
+  accept(ticket: Ticket): boolean {
+    if (!this.isFresh(ticket)) return false
+    this.lastApplied = ticket.read
+    return true
   }
 }

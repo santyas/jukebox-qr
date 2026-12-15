@@ -28,9 +28,11 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [blockedUntil, setBlockedUntil] = useState<CountdownWindow | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
   const blockedFor = useCountdown(blockedUntil, () => {
     setBlockedUntil(null)
     setError(null)
+    setInfo("Ya podés probar de nuevo.")
   })
   const blocked = blockedUntil !== null && blockedFor > 0
   const headingRef = useFocusOnMount<HTMLHeadingElement>()
@@ -89,6 +91,7 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
     (key: string) => {
       if (pending || blocked || digits.length >= PIN_LENGTH) return
       setError(null)
+      setInfo(null)
       const next = digits + key
       setDigits(next)
       if (next.length === PIN_LENGTH) void submit(next)
@@ -160,11 +163,15 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
           {/* El alerta se anuncia una vez; el reloj va aparte para no
               interrumpir al lector de pantalla cada segundo. */}
           <p role="alert">{error}</p>
+          {/* Sin región viva: se puede leer, pero no interrumpe cada segundo. */}
           {blocked && (
-            <p aria-hidden className="tabular-nums">
+            <p className="tabular-nums">
               Probá de nuevo en {formatClock(blockedFor)}.
             </p>
           )}
+          <p role="status" className="text-muted-foreground">
+            {info}
+          </p>
         </div>
       </div>
 

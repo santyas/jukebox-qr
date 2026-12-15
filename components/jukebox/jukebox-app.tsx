@@ -51,6 +51,9 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
 
   const applyWrite = useCallback(
     (next: GuestStatus) => {
+      // Una acción del turno anterior que responde tarde no saca al pasajero
+      // del teclado si ya eligió empezar uno nuevo.
+      if (reentering.current && next.state === "active") return
       order.wrote()
       setStatus(next)
     },
@@ -66,7 +69,7 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
         status: GuestStatus
         nowPlaying: NowPlaying | null
       }
-      if (!order.isFresh(ticket)) return
+      if (!order.accept(ticket)) return
       const next: GuestStatus =
         reentering.current && data.status.state === "active"
           ? { state: "needs_pin" }
@@ -103,6 +106,8 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
         onSuccess={(next) => {
           reentering.current = false
           setNotice(null)
+          // Lo que sonaba antes del turno se vuelve a consultar.
+          setNowPlaying(undefined)
           applyWrite(next)
           void refresh()
         }}
@@ -197,6 +202,8 @@ function ActiveJukebox({
           return
         case 409:
           // Se agotaron los cambios (quizás en otra pestaña): el turno sigue.
+          // Se refleja ya, sin esperar a que el refresco llegue con mala señal.
+          onStatus({ ...status, changesLeft: 0 })
           setFeedback({
             tone: "error",
             text: "Usaste todos tus cambios de playlist. Podés seguir pasando temas.",
@@ -219,6 +226,10 @@ function ActiveJukebox({
           setFeedback({ tone: "error", text: spotifyErrorMessage(data.code) })
           return
         case 503:
+          if (data.reason === "disabled" || data.reason === "locked") {
+            onStatus({ state: data.reason })
+            return
+          }
           if (data.reason === "busy") {
             setFeedback({
               tone: "error",
@@ -265,6 +276,10 @@ function ActiveJukebox({
     <main className="mx-auto flex min-h-svh max-w-md flex-col gap-5 px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <header className="flex items-center justify-between">
         <Brand />
+        {/* Destino del foco al entrar: antes de todos los controles. */}
+        <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+          Tu turno
+        </h1>
       </header>
 
       <dl className="grid grid-cols-2 gap-3">
@@ -299,13 +314,7 @@ function ActiveJukebox({
       />
 
       <div className="flex min-h-6 items-center justify-between gap-3 text-sm">
-        <h1
-          ref={headingRef}
-          tabIndex={-1}
-          className="font-semibold text-muted-foreground outline-none"
-        >
-          Elegí un género
-        </h1>
+        <h2 className="font-semibold text-muted-foreground">Elegí un género</h2>
         {cooldown > 0 && (
           <span className="font-medium text-muted-foreground tabular-nums">
             Esperá {cooldown}s
@@ -342,6 +351,7 @@ function ActiveJukebox({
           <Button
             size="lg"
             className="w-full"
+            disabled={pendingId !== null}
             onClick={() =>
               onEndTurn("Ingresá el PIN para un turno nuevo.", {
                 reenter: true,

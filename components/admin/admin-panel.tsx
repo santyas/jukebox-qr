@@ -73,7 +73,7 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
       }
       if (!response.ok) return false
       const next = (await response.json()) as AdminState
-      if (order.isFresh(ticket)) setSnapshot({ state: next, at: Date.now() })
+      if (order.accept(ticket)) setSnapshot({ state: next, at: Date.now() })
       return true
     } catch {
       return false
@@ -90,10 +90,15 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
     : null
   const sessionSecondsLeft = useCountdown(sessionWindow)
 
+  /**
+   * `confirmed` traduce la respuesta OK a lo que ya se sabe que cambió (el PIN
+   * nuevo, el encendido): se muestra aunque después falle la recarga del panel.
+   */
   const run = async (
     key: string,
     input: RequestInfo,
-    init?: RequestInit
+    init?: RequestInit,
+    confirmed?: (body: unknown) => Partial<AdminState>
   ): Promise<Response | null> => {
     setBusy(key)
     setError(null)
@@ -108,6 +113,17 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
         return null
       }
       order.wrote()
+      if (confirmed) {
+        const body: unknown = await response
+          .clone()
+          .json()
+          .catch(() => null)
+        const patch = confirmed(body)
+        setSnapshot((current) => ({
+          ...current,
+          state: { ...current.state, ...patch },
+        }))
+      }
       if (!(await refresh())) {
         setError(
           "El cambio se hizo, pero no pudimos actualizar el panel. Recargá la página."
@@ -197,7 +213,15 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
             size="lg"
             className="h-12 w-full"
             disabled={busy !== null}
-            onClick={() => run("pin", "/api/admin/pin", { method: "POST" })}
+            onClick={() =>
+              run("pin", "/api/admin/pin", { method: "POST" }, (body) => {
+                const pin = (body as { pin?: unknown } | null)?.pin
+                // Rotar expulsa al pasajero y levanta el bloqueo.
+                return typeof pin === "string"
+                  ? { pin, lock: null, session: null }
+                  : {}
+              })
+            }
           >
             {spinner("pin") ?? <RefreshCw />} Generar PIN nuevo
           </Button>
@@ -224,10 +248,15 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
               disabled={busy !== null}
               aria-label="Encender o apagar el jukebox"
               onCheckedChange={(checked) =>
-                run("enabled", "/api/admin/enabled", {
-                  method: "POST",
-                  body: JSON.stringify({ enabled: checked === true }),
-                })
+                run(
+                  "enabled",
+                  "/api/admin/enabled",
+                  {
+                    method: "POST",
+                    body: JSON.stringify({ enabled: checked === true }),
+                  },
+                  () => ({ enabled: checked === true })
+                )
               }
             />
           </CardAction>
@@ -252,7 +281,9 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
               className="w-full"
               disabled={busy !== null}
               onClick={() =>
-                run("kick", "/api/admin/session", { method: "DELETE" })
+                run("kick", "/api/admin/session", { method: "DELETE" }, () => ({
+                  session: null,
+                }))
               }
             >
               {spinner("kick") ?? <UserX />} Expulsar sesión
@@ -288,7 +319,9 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
               {state.nowPlaying?.deviceName && (
                 <p className="text-sm">
                   <span className="text-muted-foreground">
-                    Spotify está sonando en:{" "}
+                    {state.nowPlaying.isPlaying
+                      ? "Spotify está sonando en: "
+                      : "Spotify está en pausa en: "}
                   </span>
                   <span className="font-medium">
                     {state.nowPlaying.deviceName}

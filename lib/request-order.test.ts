@@ -13,14 +13,28 @@ describe("RequestOrder", () => {
     const poll = order.beginRead()
     order.wrote() // el login terminó y la pantalla ya muestra el turno
     expect(order.isFresh(poll)).toBe(false)
+    expect(order.accept(poll)).toBe(false)
   })
 
-  it("entre dos lecturas solapadas, solo vale la más nueva", () => {
+  it("con polls más lentos que el intervalo, cada respuesta igual se aplica", () => {
+    // Mala señal: cada GET tarda 16 s y sale uno nuevo cada 15 s.
+    const order = new RequestOrder()
+    let pending = order.beginRead()
+    for (let tick = 0; tick < 4; tick++) {
+      const next = order.beginRead()
+      expect(order.accept(pending)).toBe(true)
+      pending = next
+    }
+    expect(order.accept(pending)).toBe(true)
+  })
+
+  it("una respuesta vieja no pisa a una más nueva que ya se aplicó", () => {
     const order = new RequestOrder()
     const older = order.beginRead()
     const newer = order.beginRead()
+    expect(order.accept(newer)).toBe(true)
     expect(order.isFresh(older)).toBe(false)
-    expect(order.isFresh(newer)).toBe(true)
+    expect(order.accept(older)).toBe(false)
   })
 
   it("la lectura que arranca después de la escritura sí vale", () => {
