@@ -12,7 +12,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["**/*.test.ts"],
-    exclude: ["node_modules/**", ".next/**"],
+    // Los de integración necesitan Redis real: `pnpm test:integration`.
+    exclude: ["node_modules/**", ".next/**", "**/*.integration.test.ts"],
     setupFiles: ["./test/setup.ts"],
     restoreMocks: true,
   },
