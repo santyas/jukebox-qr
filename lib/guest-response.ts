@@ -12,9 +12,13 @@ export async function guestActionError(
     case "unknown_playlist":
       return errorJson(400, "Playlist inválida", { reason: result.reason })
     case "session_invalid":
-    case "limit_reached":
       await clearGuestCookie()
       return errorJson(403, "Tu turno terminó", { reason: result.reason })
+    case "limit_reached":
+      // El turno sigue: se pueden pasar temas hasta que venza.
+      return errorJson(409, "Usaste todos tus cambios de playlist", {
+        reason: result.reason,
+      })
     case "cooldown": {
       const response = errorJson(429, "Esperá un momento", {
         reason: result.reason,

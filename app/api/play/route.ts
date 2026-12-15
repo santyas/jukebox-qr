@@ -22,7 +22,9 @@ export async function POST(request: Request) {
 
     const result = await playForSession(sessionId, body.data.playlistId)
     if (!result.ok) return guestActionError(result)
-    return json({ ok: true, status: await getGuestStatus(sessionId) })
+    // La acción ya se aplicó: si leer el estado falla, el cliente lo refresca.
+    const status = await getGuestStatus(sessionId).catch(() => null)
+    return json({ ok: true, status })
   } catch (error) {
     return handleUnexpected(error)
   }
