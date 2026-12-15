@@ -1,5 +1,7 @@
 # Jukebox QR
 
+[![CI](https://github.com/santyas/jukebox-qr/actions/workflows/ci.yml/badge.svg)](https://github.com/santyas/jukebox-qr/actions/workflows/ci.yml)
+
 Web app para que los pasajeros elijan la música de tu cuenta de Spotify
 escaneando un **código QR impreso**, protegido con un **PIN de 3 dígitos** anotado
 junto al QR. Un solo pasajero tiene el control a la vez, con límite de cambios y
@@ -135,8 +137,22 @@ Para usar la misma base que Vercel: `vercel link` y después
 | --- | --- |
 | `pnpm dev` | Servidor de desarrollo en `127.0.0.1:3000`. |
 | `pnpm build` / `pnpm start` | Build y servidor de producción. |
-| `pnpm test` | Tests de Vitest (sesión, cooldown, límites, rate-limit, bloqueo global, tokens y fallback de dispositivo). Usan un Redis en memoria y `fetch` simulado. |
-| `pnpm typecheck` / `pnpm lint` / `pnpm format` | TypeScript, ESLint y Prettier. |
+| `pnpm test` | Tests unitarios de Vitest (sesión, cooldown, límites, rate-limit, bloqueo global, tokens, fallback de dispositivo, guard de todas las rutas de admin y cuentas regresivas). Usan un Redis en memoria y `fetch` simulado. |
+| `pnpm test:integration` | Las garantías que ejecuta Redis (locks, `NX`, `KEEPTTL`, ventanas de fallos, serialización del PIN, renovación del token) contra un Redis real. Necesita `docker compose -f compose.test.yaml up -d --wait`. |
+| `pnpm typecheck` / `pnpm lint` / `pnpm format` / `pnpm format:check` | TypeScript, ESLint y Prettier. |
+| `pnpm check:deps` | Falla si alguna dependencia no tiene versión exacta. |
+
+## Calidad y CI
+
+Cada push a `main` y cada pull request corren en GitHub Actions
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): versiones exactas, formato, lint, tipos, tests unitarios,
+build, y los tests de integración contra Redis real (servicio de Redis + el proxy REST compatible con Upstash). Las
+acciones y las imágenes están fijadas por SHA y digest.
+
+El proceso de revisión está en [`docs/quality/policy.md`](docs/quality/policy.md): cada cambio declara un nivel de
+riesgo, lo que garantiza Redis se prueba contra Redis real, cada mecanismo crítico se muta a mano hasta ver un test en
+rojo, y el código lo revisa un modelo distinto del que lo escribió (Codex revisa lo que escribe Claude,
+[`docs/quality/cross-review.md`](docs/quality/cross-review.md)).
 
 ### Estructura
 
@@ -158,7 +174,9 @@ lib/
   spotify.ts                   OAuth, getValidSpotifyToken(), play, dispositivos
   auth.ts                      Cookies firmadas con jose (invitado y admin)
   rate-limit.ts, redis.ts, config.ts (Zod), http.ts, notify.ts
-test/                          Setup de Vitest y Redis en memoria
+test/                          Setup de Vitest, Redis en memoria y setup de integración
+docs/quality/                  Política de testing y revisión, prompts para Codex
+scripts/                       Chequeo de versiones exactas
 ```
 
 ## Seguridad: qué cubre y qué no
