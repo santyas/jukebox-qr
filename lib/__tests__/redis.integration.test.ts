@@ -173,10 +173,14 @@ describe("reservas de intentos (una por pedido, con vencimiento propio)", () => 
     await reserveAttempt(key, 1, { ttlMs: 300 })
     const started = Date.now()
     let status = "busy"
+    let busyAnswers = 0
     while (status === "busy" && Date.now() - started < 1500) {
       status = (await reserveAttempt(key, 1)).status
+      if (status === "busy") busyAnswers++
       await sleep(50)
     }
+    // Hubo reintentos rechazados mientras la reserva vivía, y aun así venció a tiempo.
+    expect(busyAnswers).toBeGreaterThan(1)
     expect(status).toBe("reserved")
     expect(Date.now() - started).toBeLessThan(800)
   })
@@ -269,6 +273,14 @@ describe("PIN con la serialización real de Upstash", () => {
     expect(await getRedis().get(KEYS.pinFailuresIp("198.51.100.4"))).toBeNull()
   })
 
+  it("una reserva con el formato anterior (contador) no rompe el ingreso", async () => {
+    await getRedis().set(KEYS.pin, "123")
+    await getRedis().set("ratelimit:pin:198.51.100.6:inflight", 1, { ex: 30 })
+    expect(await jukebox.attemptPin("198.51.100.6", "123")).toMatchObject({
+      ok: true,
+    })
+  })
+
   it("rotar el PIN libera también las IPs que agotaron sus intentos", async () => {
     await getRedis().set(KEYS.pin, "123")
     for (let i = 0; i < 5; i++) {
@@ -339,7 +351,12 @@ describe("login de admin", () => {
       login(process.env.ADMIN_SECRET!),
     ])
     expect(responses.some((r) => r.status === 200)).toBe(true)
-    for (const r of responses) expect([200, 503]).toContain(r.status)
+    for (const r of responses) {
+      expect([200, 503]).toContain(r.status)
+      if (r.status === 503) {
+        expect(await r.clone().json()).toMatchObject({ reason: "busy" })
+      }
+    }
   })
 
   it("una IP no puede probar más contraseñas que su límite aunque las mande a la vez", async () => {

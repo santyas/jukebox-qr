@@ -79,15 +79,48 @@ export async function ensurePin(): Promise<string> {
  * corresponde). Se hace dentro del lock de sesión, así que un ingreso que
  * estaba esperando vuelve a comparar contra el PIN nuevo.
  */
-export async function regeneratePin(): Promise<string> {
+/**
+ * PIN y número de rotación leídos juntos (un solo MGET): por separado, una
+ * rotación en el medio daría un PIN viejo con un número nuevo.
+ */
+export async function getPinWithGeneration(): Promise<{
+  pin: string
+  generation: number
+}> {
+  const fallback = await ensurePin()
+  const [pin, generation] = await getRedis().mget<[unknown, unknown]>(
+    KEYS.pin,
+    KEYS.pinGeneration
+  )
+  return {
+    pin: normalizePin(pin) ?? fallback,
+    generation: Number(generation ?? 0),
+  }
+}
+
+/** Número de la rotación vigente (0 si el PIN nunca se rotó). */
+export async function getPinGeneration(): Promise<number> {
+  return Number((await getRedis().get(KEYS.pinGeneration)) ?? 0)
+}
+
+/** Rota el PIN y devuelve el nuevo con su número de rotación. */
+export async function rotatePin(): Promise<{
+  pin: string
+  generation: number
+}> {
   const redis = getRedis()
   const pin = generatePin(await getPin())
-  await withSessionLock(async () => {
+  const generation = await withSessionLock(async () => {
     await redis.set(KEYS.pin, pin)
     await redis.del(KEYS.activeSession, KEYS.locked, KEYS.pinFailuresGlobal)
+    return redis.incr(KEYS.pinGeneration)
   })
   await clearFailuresByPrefix(KEYS.pinFailuresIpPrefix)
-  return pin
+  return { pin, generation }
+}
+
+export async function regeneratePin(): Promise<string> {
+  return (await rotatePin()).pin
 }
 
 function pinMatches(candidate: string, actual: string): boolean {
@@ -330,12 +363,16 @@ export async function attemptPin(
     }
   }
 
-  const attempt = await settleAttempt(
+  const settled = await settleAttempt(
     ipKey,
     reservation.id,
     "fail",
     windowSeconds
   )
+  // La reserva venció antes de registrar el fallo: no se informa un resultado
+  // que no quedó contado, ni suma al bloqueo global.
+  if (!settled.applied) return { ok: false, reason: "busy" }
+  const attempt = settled.failures
   const globalFailures = await registerFailure(
     KEYS.pinFailuresGlobal,
     windowSeconds

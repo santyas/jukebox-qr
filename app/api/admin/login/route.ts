@@ -51,7 +51,19 @@ export async function POST(request: Request) {
       })
     }
     if (!isValidAdminSecret(body.data.secret)) {
-      await settleAttempt(key, reservation.id, "fail", WINDOW_SECONDS)
+      const settled = await settleAttempt(
+        key,
+        reservation.id,
+        "fail",
+        WINDOW_SECONDS
+      )
+      // Si el fallo no quedó registrado, no se informa el resultado.
+      if (!settled.applied) {
+        return errorJson(503, "Probá de nuevo en unos segundos", {
+          reason: "busy",
+          retryAfter: 2,
+        })
+      }
       return errorJson(401, "Contraseña incorrecta")
     }
     // Si falla limpiar, la reserva vence sola: el login correcto sigue.

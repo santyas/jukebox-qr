@@ -31,6 +31,10 @@ export class FakeRedis {
     return typeof value === "string" ? value : JSON.stringify(value)
   }
 
+  async mget<T extends unknown[] = unknown[]>(...keys: string[]): Promise<T> {
+    return (await Promise.all(keys.map((key) => this.get(key)))) as T
+  }
+
   async get<T = unknown>(key: string): Promise<T | null> {
     const entry = this.entry(key)
     if (!entry) return null
@@ -180,16 +184,16 @@ export class FakeRedis {
         const expiry = members[id]
         delete members[id]
         this.saveMembers(inflightKey, members)
-        if (expiry !== undefined && expiry > now) {
-          if (outcome === "fail") {
-            const count = this.addSync(failuresKey, 1)
-            const entry = this.entry(failuresKey)!
-            entry.expiresAt ??= Date.now() + windowSeconds * 1000
-            return count
-          }
-          if (outcome === "ok") this.store.delete(failuresKey)
+        const failures = () => Number(this.entry(failuresKey)?.value ?? 0)
+        if (expiry === undefined || expiry <= now) return [0, failures()]
+        if (outcome === "fail") {
+          const count = this.addSync(failuresKey, 1)
+          const entry = this.entry(failuresKey)!
+          entry.expiresAt ??= Date.now() + windowSeconds * 1000
+          return [1, count]
         }
-        return Number(this.entry(failuresKey)?.value ?? 0)
+        if (outcome === "ok") this.store.delete(failuresKey)
+        return [1, failures()]
       }
       default:
         throw new Error(`FakeRedis: script desconocido: ${script}`)

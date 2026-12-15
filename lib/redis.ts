@@ -15,6 +15,8 @@ export function getRedis(): Redis {
 
 export const KEYS = {
   pin: "jukebox:pin",
+  /** Sube en cada rotación: el panel muestra siempre el PIN más nuevo. */
+  pinGeneration: "jukebox:pin_generation",
   enabled: "jukebox:enabled",
   activeSession: "jukebox:active_session",
   sessionLock: "jukebox:session_lock",
@@ -57,7 +59,7 @@ export const SCRIPTS = {
    * Cierra una reserva (KEYS como en reserveAttempt; ARGV = "fail" | "ok" |
    * "void", ventana en segundos, id, ahora en ms). Solo aplica el resultado si
    * la reserva sigue vigente: una ya cerrada (reintento), vencida o borrada por
-   * una rotación no cuenta. Devuelve los fallos de la ventana.
+   * una rotación no cuenta. Devuelve {aplicado (1/0), fallos de la ventana}.
    */
-  settleAttempt: `local score = redis.call("ZSCORE", KEYS[2], ARGV[3]) if score then redis.call("ZREM", KEYS[2], ARGV[3]) end if score and tonumber(score) > tonumber(ARGV[4]) then if ARGV[1] == "fail" then local count = redis.call("INCR", KEYS[1]) if redis.call("TTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[2]) end return count end if ARGV[1] == "ok" then redis.call("DEL", KEYS[1]) end end return tonumber(redis.call("GET", KEYS[1]) or "0")`,
+  settleAttempt: `local score = redis.call("ZSCORE", KEYS[2], ARGV[3]) if score then redis.call("ZREM", KEYS[2], ARGV[3]) end if not score or tonumber(score) <= tonumber(ARGV[4]) then return {0, tonumber(redis.call("GET", KEYS[1]) or "0")} end if ARGV[1] == "fail" then local count = redis.call("INCR", KEYS[1]) if redis.call("TTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[2]) end return {1, count} end if ARGV[1] == "ok" then redis.call("DEL", KEYS[1]) end return {1, tonumber(redis.call("GET", KEYS[1]) or "0")}`,
 } as const

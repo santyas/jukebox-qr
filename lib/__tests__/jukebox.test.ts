@@ -209,6 +209,35 @@ describe("attemptPin", () => {
     }
   })
 
+  it("un fallo que la reserva ya no registra no suma al bloqueo global y responde ocupado", async () => {
+    const pin = await jukebox.ensurePin()
+    const { SCRIPTS } = await import("@/lib/redis")
+    const evalOriginal = mocks.redis.eval.bind(mocks.redis)
+    vi.spyOn(mocks.redis, "eval").mockImplementation(
+      async (script: string, keys: string[], args: unknown[]) =>
+        script === SCRIPTS.settleAttempt
+          ? [0, 0] // la reserva venció antes de cerrarse
+          : evalOriginal(script, keys, args)
+    )
+    const wrong = pin === "999" ? "998" : "999"
+    expect(await jukebox.attemptPin("10.0.0.5", wrong)).toEqual({
+      ok: false,
+      reason: "busy",
+    })
+    expect(await mocks.redis.get(KEYS.pinFailuresGlobal)).toBeNull()
+  })
+
+  it("cada rotación del PIN tiene un número mayor que la anterior", async () => {
+    await jukebox.ensurePin()
+    expect(await jukebox.getPinGeneration()).toBe(0)
+    const first = await jukebox.rotatePin()
+    const second = await jukebox.rotatePin()
+    expect(first.generation).toBe(1)
+    expect(second.generation).toBe(2)
+    expect(await jukebox.getPin()).toBe(second.pin)
+    expect(await jukebox.getPinGeneration()).toBe(2)
+  })
+
   it("no deja entrar si el jukebox está apagado", async () => {
     await jukebox.setEnabled(false)
     expect(await jukebox.attemptPin("1.1.1.1", "123")).toEqual({

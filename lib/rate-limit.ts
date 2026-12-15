@@ -28,7 +28,9 @@ export async function registerFailure(
 /** Cuánto puede tardar un intento entre reservar y cerrar (si muere, vence solo). */
 const INFLIGHT_TTL_MS = 30_000
 
-const inflightKey = (key: string) => `${key}:inflight`
+// Sufijo nuevo: el formato anterior (`:inflight`, un contador) vence solo y
+// no choca con el sorted set si conviven dos versiones del código.
+const inflightKey = (key: string) => `${key}:reservations`
 
 export type Reservation =
   | { status: "reserved"; id: string }
@@ -47,6 +49,7 @@ export async function reserveAttempt(
   { ttlMs = INFLIGHT_TTL_MS }: { ttlMs?: number } = {}
 ): Promise<Reservation> {
   const id = randomUUID()
+  const startedAt = Date.now()
   const result = Number(
     await getRedis().eval(
       SCRIPTS.reserveAttempt,
@@ -56,6 +59,12 @@ export async function reserveAttempt(
   )
   if (result === -1) return { status: "limited" }
   if (result === -2) return { status: "busy" }
+  // Si la respuesta tardó, la reserva puede vencer antes de que se registre
+  // el resultado: no se compara y se libera el lugar.
+  if (Date.now() - startedAt > ttlMs / 2) {
+    await settleAttempt(key, id, "void", 0).catch(() => undefined)
+    return { status: "busy" }
+  }
   return { status: "reserved", id }
 }
 
@@ -63,21 +72,20 @@ export async function reserveAttempt(
  * Cierra la reserva `id`: "fail" suma un fallo a la ventana, "ok" la limpia y
  * "void" solo libera el lugar (no hubo una comparación que cuente, por ejemplo
  * porque el PIN rotó mientras esperaba). Si la reserva ya no está vigente, no
- * aplica nada. Devuelve los fallos de la ventana.
+ * aplica nada (`applied: false`). Devuelve también los fallos de la ventana.
  */
 export async function settleAttempt(
   key: string,
   id: string,
   outcome: "fail" | "ok" | "void",
   windowSeconds: number
-): Promise<number> {
-  return Number(
-    await getRedis().eval(
-      SCRIPTS.settleAttempt,
-      [key, inflightKey(key)],
-      [outcome, windowSeconds, id, Date.now()]
-    )
-  )
+): Promise<{ applied: boolean; failures: number }> {
+  const [applied, failures] = (await getRedis().eval(
+    SCRIPTS.settleAttempt,
+    [key, inflightKey(key)],
+    [outcome, windowSeconds, id, Date.now()]
+  )) as [number, number]
+  return { applied: Number(applied) === 1, failures: Number(failures) }
 }
 
 /** Segundos hasta que se libera la ventana (mínimo 1). */
