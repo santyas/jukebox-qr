@@ -7,7 +7,7 @@ import { Brand } from "@/components/jukebox/brand"
 import { GenreGrid } from "@/components/jukebox/genre-grid"
 import { spotifyErrorMessage } from "@/components/jukebox/messages"
 import { NowPlayingCard } from "@/components/jukebox/now-playing-card"
-import { PinPad } from "@/components/jukebox/pin-pad"
+import { PinPad, type PinGate } from "@/components/jukebox/pin-pad"
 import { StatusMessage } from "@/components/jukebox/status-message"
 import { Button } from "@/components/ui/button"
 import { findPlaylist } from "@/config/playlists"
@@ -43,6 +43,9 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
   // undefined = todavía no se consultó (se muestra "buscando").
   const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>()
   const [notice, setNotice] = useState<string | null>(null)
+  // Lo que dijo el último poll sobre la espera del PIN de esta IP, y cuándo
+  // salió ese poll (para no destrabar con una respuesta anterior al bloqueo).
+  const [pinGate, setPinGate] = useState<PinGate | null>(null)
   // Un poll que salió antes de un login o un cambio no puede pisarlo al llegar.
   const [order] = useState(() => new RequestOrder())
   // El pasajero eligió "Empezar un turno nuevo": su turno sigue vivo en el
@@ -62,12 +65,14 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
 
   const refresh = useCallback(async () => {
     const ticket = order.beginRead()
+    const startedAt = Date.now()
     try {
       const response = await fetch("/api/status", { cache: "no-store" })
       if (!response.ok || !order.isFresh(ticket)) return
       const data = (await response.json()) as {
         status: GuestStatus
         nowPlaying: NowPlaying | null
+        pinRetryAfter?: number
       }
       if (!order.accept(ticket)) return
       const next: GuestStatus =
@@ -79,6 +84,7 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
       }
       setStatus(next)
       setNowPlaying(data.nowPlaying)
+      setPinGate({ retryAfter: data.pinRetryAfter ?? 0, startedAt })
     } catch {
       // Sin conexión: se reintenta en el próximo ciclo.
     }
@@ -103,6 +109,7 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
     return (
       <PinPad
         notice={notice}
+        gate={pinGate}
         onSuccess={(next) => {
           reentering.current = false
           setNotice(null)

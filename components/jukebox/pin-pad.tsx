@@ -17,13 +17,17 @@ import { cn } from "@/lib/utils"
 const PIN_LENGTH = 3
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const
 
+/** Lo que informó un poll: segundos de espera de esta IP y cuándo salió. */
+export type PinGate = { retryAfter: number; startedAt: number }
+
 type Props = {
   notice: string | null
+  gate: PinGate | null
   onSuccess: (status: GuestStatus) => void
   onUnavailable: () => void
 }
 
-export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
+export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
   const [digits, setDigits] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -34,7 +38,14 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
     setError(null)
     setInfo("Ya podés probar de nuevo.")
   })
-  const blocked = blockedUntil !== null && blockedFor > 0
+  // El dueño rotó el PIN (que libera las IPs): un poll posterior al bloqueo
+  // dice que ya se puede probar, sin esperar a que termine la cuenta local.
+  const released =
+    blockedUntil !== null &&
+    gate !== null &&
+    gate.startedAt > blockedUntil.start &&
+    gate.retryAfter === 0
+  const blocked = blockedUntil !== null && blockedFor > 0 && !released
   const headingRef = useFocusOnMount<HTMLHeadingElement>()
 
   const submit = useCallback(
@@ -162,7 +173,7 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
         <div className="min-h-6 text-center text-sm font-medium text-destructive">
           {/* El alerta se anuncia una vez; el reloj va aparte para no
               interrumpir al lector de pantalla cada segundo. */}
-          <p role="alert">{error}</p>
+          <p role="alert">{blocked ? error : released ? null : error}</p>
           {/* Sin región viva: se puede leer, pero no interrumpe cada segundo. */}
           {blocked && (
             <p className="tabular-nums">
@@ -170,7 +181,7 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
             </p>
           )}
           <p role="status" className="text-muted-foreground">
-            {info}
+            {released ? "Ya podés probar de nuevo." : info}
           </p>
         </div>
       </div>
