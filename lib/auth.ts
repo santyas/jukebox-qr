@@ -91,9 +91,20 @@ export function isValidAdminSecret(candidate: string): boolean {
   return timingSafeEqual(a, b)
 }
 
+/**
+ * Huella del ADMIN_SECRET vigente dentro del token: cambiar la contraseña
+ * invalida todas las sesiones de admin abiertas con la anterior.
+ */
+function adminSecretVersion(): string {
+  return createHash("sha256")
+    .update(`jukebox-admin:${getConfig().ADMIN_SECRET}`)
+    .digest("hex")
+    .slice(0, 16)
+}
+
 export async function setAdminCookie(): Promise<void> {
   const token = await sign(
-    { role: "admin" },
+    { role: "admin", sv: adminSecretVersion() },
     ADMIN_AUDIENCE,
     ADMIN_SESSION_SECONDS
   )
@@ -109,5 +120,5 @@ export async function clearAdminCookie(): Promise<void> {
 export async function isAdmin(): Promise<boolean> {
   const store = await cookies()
   const payload = await verify(store.get(ADMIN_COOKIE)?.value, ADMIN_AUDIENCE)
-  return payload?.role === "admin"
+  return payload?.role === "admin" && payload.sv === adminSecretVersion()
 }
