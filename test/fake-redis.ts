@@ -86,6 +86,12 @@ export class FakeRedis {
   }
 
   /** Escribe el valor crudo, como lo dejaría otra herramienta. */
+  /** Claves vivas (para afirmar que algo no escribió nada). */
+  size(): number {
+    for (const key of [...this.store.keys()]) this.entry(key)
+    return this.store.size
+  }
+
   rawSet(key: string, value: string) {
     this.store.set(key, { value, expiresAt: null })
   }
