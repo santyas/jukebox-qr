@@ -1,7 +1,8 @@
 import "server-only"
 
 import { getConfig } from "@/lib/config"
-import { getRedis, KEYS } from "@/lib/redis"
+import { logWarning } from "@/lib/log"
+import { getRedis, KEYS, SCRIPTS } from "@/lib/redis"
 
 const ACCOUNTS_URL = "https://accounts.spotify.com"
 const API_URL = "https://api.spotify.com/v1"
@@ -15,6 +16,40 @@ export const SPOTIFY_SCOPES = [
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
 const REFRESH_LOCK_MS = 10_000
 const NOW_PLAYING_CACHE_SECONDS = 10
+/** Ninguna llamada a Spotify puede colgar una acción (ni el lock de sesión). */
+const SPOTIFY_TIMEOUT_MS = 5000
+
+/**
+ * fetch con timeout. Un corte de red o un timeout es un SpotifyError
+ * "unavailable": la acción no se cuenta y el pasajero ve "probá de nuevo".
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(SPOTIFY_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw new SpotifyError(
+      "unavailable",
+      error instanceof Error && error.name === "TimeoutError"
+        ? "Spotify no respondió a tiempo"
+        : "No se pudo conectar con Spotify"
+    )
+  }
+}
+
+/** Borra la caché de "sonando ahora". Si Redis falla, la acción igual vale. */
+async function invalidateNowPlaying(): Promise<void> {
+  try {
+    await getRedis().del(KEYS.spotifyNowPlaying)
+  } catch (error) {
+    logWarning("Invalidar la caché de sonando ahora", error)
+  }
+}
 
 export type SpotifyTokens = {
   access_token: string
@@ -87,7 +122,7 @@ async function requestToken(body: URLSearchParams): Promise<TokenResponse> {
   const basic = Buffer.from(
     `${config.SPOTIFY_CLIENT_ID}:${config.SPOTIFY_CLIENT_SECRET}`
   ).toString("base64")
-  const response = await fetch(`${ACCOUNTS_URL}/api/token`, {
+  const response = await fetchWithTimeout(`${ACCOUNTS_URL}/api/token`, {
     method: "POST",
     headers: {
       Authorization: `Basic ${basic}`,
@@ -97,10 +132,14 @@ async function requestToken(body: URLSearchParams): Promise<TokenResponse> {
     cache: "no-store",
   })
   if (!response.ok) {
-    const detail = await response.text().catch(() => "")
+    // Solo el código de error de OAuth (p. ej. "invalid_grant"), nunca el cuerpo.
+    const body = (await response.json().catch(() => null)) as {
+      error?: unknown
+    } | null
+    const reason = typeof body?.error === "string" ? body.error : "desconocido"
     throw new SpotifyError(
       "auth",
-      `Spotify rechazó el token (${response.status}): ${detail}`,
+      `Spotify rechazó el token (${response.status}): ${reason}`,
       response.status
     )
   }
@@ -124,6 +163,8 @@ export async function exchangeCodeForTokens(code: string): Promise<void> {
     expires_at: Date.now() + data.expires_in * 1000,
   }
   await getRedis().set(KEYS.spotifyTokens, tokens)
+  // Una cuenta recién vinculada no hereda la pista de la anterior.
+  await invalidateNowPlaying()
 }
 
 export async function isSpotifyLinked(): Promise<boolean> {
@@ -199,9 +240,11 @@ export async function getValidSpotifyToken(): Promise<string> {
     try {
       return (await refreshTokens(tokens)).access_token
     } finally {
-      if ((await redis.get(KEYS.spotifyRefreshLock)) === lockToken) {
-        await redis.del(KEYS.spotifyRefreshLock)
-      }
+      await redis.eval(
+        SCRIPTS.releaseLock,
+        [KEYS.spotifyRefreshLock],
+        [lockToken]
+      )
     }
   }
 
@@ -224,7 +267,7 @@ async function spotifyFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const token = await getValidSpotifyToken()
-  return fetch(`${API_URL}${path}`, {
+  return fetchWithTimeout(`${API_URL}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -334,7 +377,7 @@ export async function playContext(contextUri: string): Promise<void> {
     response = await startPlayback(contextUri, null)
   }
   if (!response.ok) throw await toSpotifyError(response)
-  await getRedis().del(KEYS.spotifyNowPlaying)
+  await invalidateNowPlaying()
 }
 
 export type SkipDirection = "next" | "previous"
@@ -360,7 +403,7 @@ export async function skipTrack(direction: SkipDirection): Promise<void> {
     response = await skip(null)
   }
   if (!response.ok) throw await toSpotifyError(response)
-  await getRedis().del(KEYS.spotifyNowPlaying)
+  await invalidateNowPlaying()
 }
 
 type PlayerResponse = {
@@ -405,32 +448,32 @@ function toNowPlaying(body: PlayerResponse): NowPlaying | null {
 
 /**
  * Lo que está sonando, con caché de 10 s en Redis compartido entre todos los
- * visitantes. Ante un error de Spotify devuelve null (no es crítico).
+ * visitantes. Es un dato accesorio: ante cualquier error (Spotify, red, JSON
+ * roto, Redis) devuelve null y el estado principal se sigue cargando.
  */
 export async function getNowPlaying(): Promise<NowPlaying | null> {
-  const redis = getRedis()
-  const cached = await redis.get<{ track: NowPlaying | null }>(
-    KEYS.spotifyNowPlaying
-  )
-  if (cached) return cached.track
-
-  let track: NowPlaying | null = null
   try {
+    const redis = getRedis()
+    const cached = await redis.get<{ track: NowPlaying | null }>(
+      KEYS.spotifyNowPlaying
+    )
+    if (cached) return cached.track
+
+    let track: NowPlaying | null = null
     const response = await spotifyFetch("/me/player")
     if (response.status === 200) {
       track = toNowPlaying((await response.json()) as PlayerResponse)
     } else if (response.status !== 204) {
       throw await toSpotifyError(response)
     }
+    await redis.set(
+      KEYS.spotifyNowPlaying,
+      { track },
+      { ex: NOW_PLAYING_CACHE_SECONDS }
+    )
+    return track
   } catch (error) {
-    if (!(error instanceof SpotifyError)) throw error
-    console.warn(`[jukebox] Ahora suena: ${error.message}`)
+    logWarning("Sonando ahora", error)
     return null
   }
-  await redis.set(
-    KEYS.spotifyNowPlaying,
-    { track },
-    { ex: NOW_PLAYING_CACHE_SECONDS }
-  )
-  return track
 }

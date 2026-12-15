@@ -4,6 +4,7 @@ import { NextResponse } from "next/server"
 
 import { isAdmin } from "@/lib/auth"
 import { BusyError } from "@/lib/jukebox"
+import { logError } from "@/lib/log"
 import { SpotifyError } from "@/lib/spotify"
 
 /** IP del cliente. En Vercel, x-forwarded-for la completa la plataforma. */
@@ -59,6 +60,6 @@ export function handleUnexpected(error: unknown): Response {
       code: error.code,
     })
   }
-  console.error("[jukebox] Error inesperado", error)
+  logError("Error inesperado", error)
   return errorJson(500, "Error interno")
 }
