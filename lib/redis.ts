@@ -44,16 +44,20 @@ export const SCRIPTS = {
   /** Suma un fallo; si la clave no tiene vencimiento, se lo pone (ARGV[1] = segundos). */
   incrWindow: `local count = redis.call("INCR", KEYS[1]) if redis.call("TTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[1]) end return count`,
   /**
-   * Reserva un intento antes de comparar (KEYS[1] = fallos, KEYS[2] = intentos
-   * en curso; ARGV[1] = máximo, ARGV[2] = TTL de los en curso). Devuelve -1 si
-   * la ventana ya está agotada, -2 si con los que están en curso se pasaría
-   * (ocupado: se reintenta en segundos) y 1 si reservó.
+   * Reserva un intento antes de comparar. Cada reserva es un miembro de un
+   * sorted set con su propio vencimiento (score), así una abandonada vence sola
+   * y liquidar tarde no toca la de otro. KEYS[1] = fallos, KEYS[2] = reservas;
+   * ARGV = máximo, ms de vida, id, ahora (ms). Devuelve -1 si la ventana está
+   * agotada, -2 si está llena de intentos en curso y 1 si reservó (o si ese id
+   * ya estaba: un reintento de red no ocupa dos lugares). Un rechazo no
+   * escribe nada, así que reintentar no prolonga reservas viejas.
    */
-  reserveAttempt: `local failures = tonumber(redis.call("GET", KEYS[1]) or "0") local max = tonumber(ARGV[1]) if failures >= max then return -1 end local inflight = redis.call("INCR", KEYS[2]) redis.call("EXPIRE", KEYS[2], ARGV[2]) if failures + inflight > max then redis.call("DECR", KEYS[2]) return -2 end return 1`,
+  reserveAttempt: `local now = tonumber(ARGV[4]) redis.call("ZREMRANGEBYSCORE", KEYS[2], "-inf", now) if redis.call("ZSCORE", KEYS[2], ARGV[3]) then return 1 end local failures = tonumber(redis.call("GET", KEYS[1]) or "0") local max = tonumber(ARGV[1]) if failures >= max then return -1 end if failures + redis.call("ZCARD", KEYS[2]) >= max then return -2 end redis.call("ZADD", KEYS[2], now + tonumber(ARGV[2]), ARGV[3]) if redis.call("PTTL", KEYS[2]) < tonumber(ARGV[2]) then redis.call("PEXPIRE", KEYS[2], ARGV[2]) end return 1`,
   /**
-   * Cierra una reserva (KEYS como en reserveAttempt; ARGV[1] = "fail", "ok" o
-   * "void", ARGV[2] = ventana en segundos). "fail" suma un fallo, "ok" limpia
-   * la ventana y "void" solo libera el lugar. Devuelve los fallos de la ventana.
+   * Cierra una reserva (KEYS como en reserveAttempt; ARGV = "fail" | "ok" |
+   * "void", ventana en segundos, id, ahora en ms). Solo aplica el resultado si
+   * la reserva sigue vigente: una ya cerrada (reintento), vencida o borrada por
+   * una rotación no cuenta. Devuelve los fallos de la ventana.
    */
-  settleAttempt: `if redis.call("DECR", KEYS[2]) <= 0 then redis.call("DEL", KEYS[2]) end if ARGV[1] == "fail" then local count = redis.call("INCR", KEYS[1]) if redis.call("TTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[2]) end return count end if ARGV[1] == "ok" then redis.call("DEL", KEYS[1]) end return tonumber(redis.call("GET", KEYS[1]) or "0")`,
+  settleAttempt: `local score = redis.call("ZSCORE", KEYS[2], ARGV[3]) if score then redis.call("ZREM", KEYS[2], ARGV[3]) end if score and tonumber(score) > tonumber(ARGV[4]) then if ARGV[1] == "fail" then local count = redis.call("INCR", KEYS[1]) if redis.call("TTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[2]) end return count end if ARGV[1] == "ok" then redis.call("DEL", KEYS[1]) end end return tonumber(redis.call("GET", KEYS[1]) or "0")`,
 } as const

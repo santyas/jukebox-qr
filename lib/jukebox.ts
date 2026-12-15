@@ -292,8 +292,8 @@ export async function attemptPin(
     ipKey,
     config.PIN_MAX_FAILURES_PER_IP
   )
-  if (reservation === "limited") return rateLimited()
-  if (reservation === "busy") return { ok: false, reason: "busy" }
+  if (reservation.status === "limited") return rateLimited()
+  if (reservation.status === "busy") return { ok: false, reason: "busy" }
 
   if (pinMatches(candidate, pin)) {
     let outcome: "ok" | "void" = "void"
@@ -323,11 +323,19 @@ export async function attemptPin(
       }
       return { ok: false, reason: result.rejected! }
     } finally {
-      await settleAttempt(ipKey, outcome, windowSeconds)
+      // Si falla, la reserva vence sola: no se pierde un turno ya creado.
+      await settleAttempt(ipKey, reservation.id, outcome, windowSeconds).catch(
+        (error: unknown) => logWarning("Cerrar la reserva del PIN", error)
+      )
     }
   }
 
-  const attempt = await settleAttempt(ipKey, "fail", windowSeconds)
+  const attempt = await settleAttempt(
+    ipKey,
+    reservation.id,
+    "fail",
+    windowSeconds
+  )
   const globalFailures = await registerFailure(
     KEYS.pinFailuresGlobal,
     windowSeconds

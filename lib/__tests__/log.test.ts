@@ -37,6 +37,19 @@ describe("logError", () => {
     expect(message).toContain("UpstashJSONParseError")
   })
 
+  it("no escribe el fragmento que copia el parser de JSON (una respuesta de tokens rota)", () => {
+    let error: unknown
+    try {
+      // El mensaje de Node incluye el texto: Unexpected token 'B', "BQ-secreto…"
+      JSON.parse("BQ-secreto-largo")
+    } catch (caught) {
+      error = caught
+    }
+    const message = safeErrorMessage(error)
+    expect(message).not.toContain("secreto")
+    expect(message).toContain("SyntaxError")
+  })
+
   it("acepta cualquier cosa que se tire, no solo Error", () => {
     expect(safeErrorMessage("texto suelto")).toBe("texto suelto")
     expect(safeErrorMessage(undefined)).toBe("undefined")

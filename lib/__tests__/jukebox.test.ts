@@ -189,6 +189,26 @@ describe("attemptPin", () => {
     expect(await jukebox.pinRetryAfter("10.0.0.7")).toBe(0)
   })
 
+  it("si falla cerrar la reserva después de crear el turno, el ingreso igual se entrega", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const pin = await jukebox.ensurePin()
+    const { SCRIPTS } = await import("@/lib/redis")
+    const evalOriginal = mocks.redis.eval.bind(mocks.redis)
+    vi.spyOn(mocks.redis, "eval").mockImplementation(
+      async (script: string, keys: string[], args: unknown[]) => {
+        if (script === SCRIPTS.settleAttempt) throw new Error("ECONNRESET")
+        return evalOriginal(script, keys, args)
+      }
+    )
+    const result = await jukebox.attemptPin("10.0.0.6", pin)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(await jukebox.getActiveSession()).toMatchObject({
+        sessionId: result.sessionId,
+      })
+    }
+  })
+
   it("no deja entrar si el jukebox está apagado", async () => {
     await jukebox.setEnabled(false)
     expect(await jukebox.attemptPin("1.1.1.1", "123")).toEqual({

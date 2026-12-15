@@ -14,10 +14,13 @@ export function safeErrorMessage(error: unknown): string {
   const code =
     "code" in error && typeof error.code === "string" ? ` [${error.code}]` : ""
   // Si Upstash no puede parsear una respuesta, copia su cuerpo en el mensaje.
+  // El parser de JSON de Node también copia parte del texto que no pudo leer.
   const message =
     error.name === "UpstashJSONParseError"
       ? "respuesta ilegible de Redis"
-      : (error.message.split(", command was:")[0] ?? "")
+      : error instanceof SyntaxError
+        ? "JSON ilegible"
+        : (error.message.split(", command was:")[0] ?? "")
   return `${error.name}${code}: ${message}`.slice(0, MAX_MESSAGE)
 }
 

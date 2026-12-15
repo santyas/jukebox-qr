@@ -71,6 +71,24 @@ describe("sesión de admin", () => {
     }
   })
 
+  it("la huella depende de SESSION_SECRET: con la misma contraseña, otra clave no la reproduce", async () => {
+    const original = process.env.SESSION_SECRET
+    try {
+      await auth.setAdminCookie()
+      const first = decodeJwt(jar.get("jb_admin")!).sv
+      process.env.SESSION_SECRET =
+        "otra-clave-de-sesion-de-al-menos-32-caracteres"
+      resetConfigForTests()
+      await auth.setAdminCookie()
+      const second = decodeJwt(jar.get("jb_admin")!).sv
+      expect(typeof first).toBe("string")
+      expect(second).not.toBe(first)
+    } finally {
+      process.env.SESSION_SECRET = original
+      resetConfigForTests()
+    }
+  })
+
   it("un token de admin sin versión del secreto no alcanza", async () => {
     jar.set("jb_admin", await adminToken({ role: "admin" }))
     expect(await auth.isAdmin()).toBe(false)

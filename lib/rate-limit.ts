@@ -1,5 +1,7 @@
 import "server-only"
 
+import { randomUUID } from "node:crypto"
+
 import { getRedis, SCRIPTS } from "@/lib/redis"
 
 /** Cantidad de fallos registrados en la ventana actual. */
@@ -24,11 +26,14 @@ export async function registerFailure(
 }
 
 /** Cuánto puede tardar un intento entre reservar y cerrar (si muere, vence solo). */
-const INFLIGHT_TTL_SECONDS = 30
+const INFLIGHT_TTL_MS = 30_000
 
 const inflightKey = (key: string) => `${key}:inflight`
 
-export type Reservation = "reserved" | "limited" | "busy"
+export type Reservation =
+  | { status: "reserved"; id: string }
+  | { status: "limited" }
+  | { status: "busy" }
 
 /**
  * Reserva un intento ANTES de comparar: con pedidos simultáneos, los fallos
@@ -38,27 +43,31 @@ export type Reservation = "reserved" | "limited" | "busy"
  */
 export async function reserveAttempt(
   key: string,
-  max: number
+  max: number,
+  { ttlMs = INFLIGHT_TTL_MS }: { ttlMs?: number } = {}
 ): Promise<Reservation> {
+  const id = randomUUID()
   const result = Number(
     await getRedis().eval(
       SCRIPTS.reserveAttempt,
       [key, inflightKey(key)],
-      [max, INFLIGHT_TTL_SECONDS]
+      [max, ttlMs, id, Date.now()]
     )
   )
-  if (result === -1) return "limited"
-  if (result === -2) return "busy"
-  return "reserved"
+  if (result === -1) return { status: "limited" }
+  if (result === -2) return { status: "busy" }
+  return { status: "reserved", id }
 }
 
 /**
- * Cierra la reserva: "fail" suma un fallo a la ventana, "ok" la limpia y
+ * Cierra la reserva `id`: "fail" suma un fallo a la ventana, "ok" la limpia y
  * "void" solo libera el lugar (no hubo una comparación que cuente, por ejemplo
- * porque el PIN rotó mientras esperaba). Devuelve los fallos de la ventana.
+ * porque el PIN rotó mientras esperaba). Si la reserva ya no está vigente, no
+ * aplica nada. Devuelve los fallos de la ventana.
  */
 export async function settleAttempt(
   key: string,
+  id: string,
   outcome: "fail" | "ok" | "void",
   windowSeconds: number
 ): Promise<number> {
@@ -66,7 +75,7 @@ export async function settleAttempt(
     await getRedis().eval(
       SCRIPTS.settleAttempt,
       [key, inflightKey(key)],
-      [outcome, windowSeconds]
+      [outcome, windowSeconds, id, Date.now()]
     )
   )
 }

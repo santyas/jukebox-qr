@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { isValidAdminSecret, setAdminCookie } from "@/lib/auth"
 import { ADMIN_SECRET_MAX_LENGTH } from "@/lib/config"
+import { logWarning } from "@/lib/log"
 import {
   clientIp,
   errorJson,
@@ -42,18 +43,21 @@ export async function POST(request: Request) {
     // El intento reserva su lugar antes de comparar: con pedidos simultáneos,
     // una IP no prueba más contraseñas que su límite. Si acierta, se limpia.
     const reservation = await reserveAttempt(key, MAX_FAILURES)
-    if (reservation === "limited") return tooMany()
-    if (reservation === "busy") {
+    if (reservation.status === "limited") return tooMany()
+    if (reservation.status === "busy") {
       return errorJson(503, "Hay otro intento en curso, probá de nuevo", {
         reason: "busy",
         retryAfter: 2,
       })
     }
     if (!isValidAdminSecret(body.data.secret)) {
-      await settleAttempt(key, "fail", WINDOW_SECONDS)
+      await settleAttempt(key, reservation.id, "fail", WINDOW_SECONDS)
       return errorJson(401, "Contraseña incorrecta")
     }
-    await settleAttempt(key, "ok", WINDOW_SECONDS)
+    // Si falla limpiar, la reserva vence sola: el login correcto sigue.
+    await settleAttempt(key, reservation.id, "ok", WINDOW_SECONDS).catch(
+      (error: unknown) => logWarning("Cerrar la reserva del login", error)
+    )
     await setAdminCookie()
     return json({ ok: true })
   } catch (error) {

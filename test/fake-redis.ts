@@ -53,6 +53,27 @@ export class FakeRedis {
     return "OK"
   }
 
+  /** Reservas vigentes de un "sorted set" (ver reserveAttempt). */
+  private members(key: string, now: number): Record<string, number> {
+    const raw = this.entry(key)?.value
+    const all = raw ? (JSON.parse(raw) as Record<string, number>) : {}
+    return Object.fromEntries(
+      Object.entries(all).filter(([, expiry]) => expiry > now)
+    )
+  }
+
+  private saveMembers(key: string, members: Record<string, number>): void {
+    const expiries = Object.values(members)
+    if (expiries.length === 0) {
+      this.store.delete(key)
+      return
+    }
+    this.store.set(key, {
+      value: JSON.stringify(members),
+      expiresAt: Math.max(...expiries),
+    })
+  }
+
   /** INCRBY síncrono, para los scripts (conserva el TTL que haya). */
   private addSync(key: string, delta: number): number {
     const entry = this.entry(key)
@@ -126,29 +147,48 @@ export class FakeRedis {
         return count
       }
       // Sin await: Redis corre el script entero sin intercalar otros pedidos.
+      // Las reservas son un objeto JSON { id: vencimiento } en la clave.
       case SCRIPTS.reserveAttempt: {
         const [failuresKey, inflightKey] = keys as [string, string]
+        const [max, ttlMs, id, now] = [
+          Number(args[0]),
+          Number(args[1]),
+          String(args[2]),
+          Number(args[3]),
+        ]
+        const members = this.members(inflightKey, now)
+        if (id in members) return 1
         const failures = Number(this.entry(failuresKey)?.value ?? 0)
-        const max = Number(args[0])
         if (failures >= max) return -1
-        const inflight = this.addSync(inflightKey, 1)
-        this.entry(inflightKey)!.expiresAt = Date.now() + Number(args[1]) * 1000
-        if (failures + inflight > max) {
-          this.addSync(inflightKey, -1)
+        if (failures + Object.keys(members).length >= max) {
+          this.saveMembers(inflightKey, members)
           return -2
         }
+        members[id] = now + ttlMs
+        this.saveMembers(inflightKey, members)
         return 1
       }
       case SCRIPTS.settleAttempt: {
         const [failuresKey, inflightKey] = keys as [string, string]
-        if (this.addSync(inflightKey, -1) <= 0) this.store.delete(inflightKey)
-        if (args[0] === "fail") {
-          const count = this.addSync(failuresKey, 1)
-          const entry = this.entry(failuresKey)!
-          entry.expiresAt ??= Date.now() + Number(args[1]) * 1000
-          return count
+        const [outcome, windowSeconds, id, now] = [
+          String(args[0]),
+          Number(args[1]),
+          String(args[2]),
+          Number(args[3]),
+        ]
+        const members = this.members(inflightKey, -Infinity)
+        const expiry = members[id]
+        delete members[id]
+        this.saveMembers(inflightKey, members)
+        if (expiry !== undefined && expiry > now) {
+          if (outcome === "fail") {
+            const count = this.addSync(failuresKey, 1)
+            const entry = this.entry(failuresKey)!
+            entry.expiresAt ??= Date.now() + windowSeconds * 1000
+            return count
+          }
+          if (outcome === "ok") this.store.delete(failuresKey)
         }
-        if (args[0] === "ok") this.store.delete(failuresKey)
         return Number(this.entry(failuresKey)?.value ?? 0)
       }
       default:

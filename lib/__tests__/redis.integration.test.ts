@@ -29,7 +29,12 @@ vi.mock("next/headers", () => ({
 
 const { getRedis, KEYS } = await import("@/lib/redis")
 const jukebox = await import("@/lib/jukebox")
-const { registerFailure } = await import("@/lib/rate-limit")
+const {
+  clearFailuresByPrefix,
+  registerFailure,
+  reserveAttempt,
+  settleAttempt,
+} = await import("@/lib/rate-limit")
 const { playForSession, skipForSession } = await import("@/lib/play")
 const spotify = await import("@/lib/spotify")
 
@@ -130,6 +135,72 @@ describe("sesión: solo su titular la guarda (compare-and-set)", () => {
   })
 })
 
+describe("reservas de intentos (una por pedido, con vencimiento propio)", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const key = KEYS.pinFailuresIp("203.0.113.20")
+
+  it("una reserva vencida no ocupa cupo, y liquidarla tarde no descuenta la de otro", async () => {
+    const a = await reserveAttempt(key, 1, { ttlMs: 150 })
+    expect(a.status).toBe("reserved")
+    expect((await reserveAttempt(key, 1)).status).toBe("busy")
+    await sleep(250)
+    const c = await reserveAttempt(key, 1)
+    expect(c.status).toBe("reserved")
+    // A termina tarde: su resultado ya no cuenta y no libera el lugar de C.
+    if (a.status === "reserved") await settleAttempt(key, a.id, "fail", 600)
+    expect(await getRedis().get(key)).toBeNull()
+    expect((await reserveAttempt(key, 1)).status).toBe("busy")
+  })
+
+  it("cada reserva vence por su cuenta aunque otra mantenga viva la clave", async () => {
+    await reserveAttempt(key, 2, { ttlMs: 150 })
+    await reserveAttempt(key, 2) // 30 s: la clave sigue existiendo
+    expect((await reserveAttempt(key, 2)).status).toBe("busy")
+    await sleep(250)
+    expect((await reserveAttempt(key, 2)).status).toBe("reserved")
+  })
+
+  it("una reserva vencida no aplica su resultado aunque nadie la haya limpiado", async () => {
+    await reserveAttempt(key, 5) // mantiene viva la clave de reservas
+    const a = await reserveAttempt(key, 5, { ttlMs: 100 })
+    if (a.status !== "reserved") throw new Error("sin reserva")
+    await sleep(200)
+    await settleAttempt(key, a.id, "fail", 600)
+    expect(await getRedis().get(key)).toBeNull()
+  })
+
+  it("reintentar mientras está ocupado no prolonga una reserva abandonada", async () => {
+    await reserveAttempt(key, 1, { ttlMs: 300 })
+    const started = Date.now()
+    let status = "busy"
+    while (status === "busy" && Date.now() - started < 1500) {
+      status = (await reserveAttempt(key, 1)).status
+      await sleep(50)
+    }
+    expect(status).toBe("reserved")
+    expect(Date.now() - started).toBeLessThan(800)
+  })
+
+  it("liquidar dos veces la misma reserva (reintento de red) cuenta un solo fallo", async () => {
+    const a = await reserveAttempt(key, 5)
+    if (a.status !== "reserved") throw new Error("sin reserva")
+    await settleAttempt(key, a.id, "fail", 600)
+    await settleAttempt(key, a.id, "fail", 600)
+    expect(Number(await getRedis().get(key))).toBe(1)
+  })
+
+  it("un acierto que termina después de rotar el PIN no borra fallos de la ventana nueva", async () => {
+    const a = await reserveAttempt(key, 5)
+    if (a.status !== "reserved") throw new Error("sin reserva")
+    await clearFailuresByPrefix(KEYS.pinFailuresIpPrefix)
+    const b = await reserveAttempt(key, 5)
+    if (b.status !== "reserved") throw new Error("sin reserva")
+    await settleAttempt(key, b.id, "fail", 600)
+    await settleAttempt(key, a.id, "ok", 600)
+    expect(Number(await getRedis().get(key))).toBe(1)
+  })
+})
+
 describe("ventana de fallos (INCR con TTL atómico)", () => {
   it("un contador que quedó sin vencimiento lo recupera en el próximo fallo", async () => {
     // Estado que dejaba un corte entre INCR y EXPIRE.
@@ -191,9 +262,10 @@ describe("PIN con la serialización real de Upstash", () => {
     ])
     // Uno entra; el otro, como mucho, espera unos segundos: nunca el bloqueo entero.
     expect(results.some((r) => r.ok)).toBe(true)
-    expect(results.some((r) => !r.ok && r.reason === "rate_limited")).toBe(
-      false
-    )
+    // El otro entra o espera unos segundos ("busy"): nunca un error ni el bloqueo.
+    for (const r of results) {
+      expect(r.ok || (!r.ok && r.reason === "busy")).toBe(true)
+    }
     expect(await getRedis().get(KEYS.pinFailuresIp("198.51.100.4"))).toBeNull()
   })
 
@@ -267,7 +339,7 @@ describe("login de admin", () => {
       login(process.env.ADMIN_SECRET!),
     ])
     expect(responses.some((r) => r.status === 200)).toBe(true)
-    expect(responses.some((r) => r.status === 429)).toBe(false)
+    for (const r of responses) expect([200, 503]).toContain(r.status)
   })
 
   it("una IP no puede probar más contraseñas que su límite aunque las mande a la vez", async () => {
