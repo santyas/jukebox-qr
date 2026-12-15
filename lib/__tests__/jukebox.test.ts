@@ -157,6 +157,38 @@ describe("attemptPin", () => {
     expect(await jukebox.getActiveSession()).toBeNull()
   })
 
+  it("un PIN correcto que el dueño rotó mientras esperaba no borra los fallos previos", async () => {
+    const pin = await jukebox.ensurePin()
+    const wrong = pin === "999" ? "998" : "999"
+    await jukebox.attemptPin("10.0.0.8", wrong)
+    await jukebox.attemptPin("10.0.0.8", wrong)
+    await mocks.redis.set(KEYS.sessionLock, "lock-de-otro")
+    const attempt = jukebox.attemptPin("10.0.0.8", pin)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await mocks.redis.set(KEYS.pin, pin === "555" ? "556" : "555")
+    await mocks.redis.del(KEYS.sessionLock)
+    expect(await attempt).toEqual({
+      ok: false,
+      reason: "wrong_pin",
+      attemptsLeft: 3,
+    })
+    expect(Number(await mocks.redis.get(KEYS.pinFailuresIp("10.0.0.8")))).toBe(
+      2
+    )
+  })
+
+  it("informa cuánto le falta a una IP bloqueada, y nada después de rotar el PIN", async () => {
+    const pin = await jukebox.ensurePin()
+    const wrong = pin === "999" ? "998" : "999"
+    expect(await jukebox.pinRetryAfter("10.0.0.7")).toBe(0)
+    for (let i = 0; i < 5; i++) await jukebox.attemptPin("10.0.0.7", wrong)
+    const waiting = await jukebox.pinRetryAfter("10.0.0.7")
+    expect(waiting).toBeGreaterThan(0)
+    expect(waiting).toBeLessThanOrEqual(600)
+    await jukebox.regeneratePin()
+    expect(await jukebox.pinRetryAfter("10.0.0.7")).toBe(0)
+  })
+
   it("no deja entrar si el jukebox está apagado", async () => {
     await jukebox.setEnabled(false)
     expect(await jukebox.attemptPin("1.1.1.1", "123")).toEqual({

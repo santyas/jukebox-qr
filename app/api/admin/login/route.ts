@@ -10,10 +10,9 @@ import {
   readJson,
 } from "@/lib/http"
 import {
-  clearFailures,
-  getFailureCount,
-  registerFailure,
+  reserveAttempt,
   secondsUntilReset,
+  settleAttempt,
 } from "@/lib/rate-limit"
 import { KEYS } from "@/lib/redis"
 
@@ -40,16 +39,21 @@ export async function POST(request: Request) {
       errorJson(429, "Demasiados intentos, esperá unos minutos", {
         retryAfter: await secondsUntilReset(key),
       })
-    if ((await getFailureCount(key)) >= MAX_FAILURES) return tooMany()
-
     // El intento reserva su lugar antes de comparar: con pedidos simultáneos,
-    // una IP no prueba más contraseñas que su límite. Si acierta, se libera.
-    const attempt = await registerFailure(key, WINDOW_SECONDS)
-    if (attempt > MAX_FAILURES) return tooMany()
+    // una IP no prueba más contraseñas que su límite. Si acierta, se limpia.
+    const reservation = await reserveAttempt(key, MAX_FAILURES)
+    if (reservation === "limited") return tooMany()
+    if (reservation === "busy") {
+      return errorJson(503, "Hay otro intento en curso, probá de nuevo", {
+        reason: "busy",
+        retryAfter: 2,
+      })
+    }
     if (!isValidAdminSecret(body.data.secret)) {
+      await settleAttempt(key, "fail", WINDOW_SECONDS)
       return errorJson(401, "Contraseña incorrecta")
     }
-    await clearFailures(key)
+    await settleAttempt(key, "ok", WINDOW_SECONDS)
     await setAdminCookie()
     return json({ ok: true })
   } catch (error) {

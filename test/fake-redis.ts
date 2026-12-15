@@ -53,6 +53,17 @@ export class FakeRedis {
     return "OK"
   }
 
+  /** INCRBY síncrono, para los scripts (conserva el TTL que haya). */
+  private addSync(key: string, delta: number): number {
+    const entry = this.entry(key)
+    const next = Number(entry?.value ?? 0) + delta
+    this.store.set(key, {
+      value: String(next),
+      expiresAt: entry?.expiresAt ?? null,
+    })
+    return next
+  }
+
   async incr(key: string): Promise<number> {
     const entry = this.entry(key)
     const next = Number(entry?.value ?? 0) + 1
@@ -113,6 +124,32 @@ export class FakeRedis {
         const count = await this.incr(key)
         if ((await this.ttl(key)) < 0) await this.expire(key, Number(args[0]))
         return count
+      }
+      // Sin await: Redis corre el script entero sin intercalar otros pedidos.
+      case SCRIPTS.reserveAttempt: {
+        const [failuresKey, inflightKey] = keys as [string, string]
+        const failures = Number(this.entry(failuresKey)?.value ?? 0)
+        const max = Number(args[0])
+        if (failures >= max) return -1
+        const inflight = this.addSync(inflightKey, 1)
+        this.entry(inflightKey)!.expiresAt = Date.now() + Number(args[1]) * 1000
+        if (failures + inflight > max) {
+          this.addSync(inflightKey, -1)
+          return -2
+        }
+        return 1
+      }
+      case SCRIPTS.settleAttempt: {
+        const [failuresKey, inflightKey] = keys as [string, string]
+        if (this.addSync(inflightKey, -1) <= 0) this.store.delete(inflightKey)
+        if (args[0] === "fail") {
+          const count = this.addSync(failuresKey, 1)
+          const entry = this.entry(failuresKey)!
+          entry.expiresAt ??= Date.now() + Number(args[1]) * 1000
+          return count
+        }
+        if (args[0] === "ok") this.store.delete(failuresKey)
+        return Number(this.entry(failuresKey)?.value ?? 0)
       }
       default:
         throw new Error(`FakeRedis: script desconocido: ${script}`)

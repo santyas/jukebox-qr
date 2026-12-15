@@ -6,11 +6,12 @@ import { getConfig } from "@/lib/config"
 import { logWarning } from "@/lib/log"
 import { onGlobalLockout } from "@/lib/notify"
 import {
-  clearFailures,
   clearFailuresByPrefix,
   getFailureCount,
   registerFailure,
+  reserveAttempt,
   secondsUntilReset,
+  settleAttempt,
 } from "@/lib/rate-limit"
 import { getRedis, KEYS, SCRIPTS } from "@/lib/redis"
 
@@ -247,9 +248,21 @@ export async function getGuestStatus(
 
 // ---------- Intentos de PIN ----------
 
+/**
+ * Segundos que le faltan a una IP para volver a probar el PIN (0 si puede).
+ * El poll del teclado lo usa para destrabarse cuando el dueño rota el PIN.
+ */
+export async function pinRetryAfter(ip: string): Promise<number> {
+  const key = KEYS.pinFailuresIp(ip)
+  if ((await getFailureCount(key)) < getConfig().PIN_MAX_FAILURES_PER_IP) {
+    return 0
+  }
+  return secondsUntilReset(key)
+}
+
 export type PinAttemptResult =
   | { ok: true; sessionId: string }
-  | { ok: false; reason: "disabled" | "locked" | "not_configured" }
+  | { ok: false; reason: "disabled" | "locked" | "not_configured" | "busy" }
   | { ok: false; reason: "rate_limited"; retryAfter: number }
   | { ok: false; reason: "wrong_pin"; attemptsLeft: number }
 
@@ -272,38 +285,49 @@ export async function attemptPin(
     reason: "rate_limited",
     retryAfter: await secondsUntilReset(ipKey),
   })
-  if ((await getFailureCount(ipKey)) >= config.PIN_MAX_FAILURES_PER_IP) {
-    return rateLimited()
-  }
-
   // El intento reserva su lugar ANTES de comparar: con pedidos simultáneos,
-  // una IP no puede comparar más PINs que su límite. Si acierta, se libera.
-  const attempt = await registerFailure(ipKey, windowSeconds)
-  if (attempt > config.PIN_MAX_FAILURES_PER_IP) return rateLimited()
+  // una IP no compara más PINs que su límite. Un acierto o un rechazo que no
+  // fue culpa del PIN libera la reserva sin contar como fallo.
+  const reservation = await reserveAttempt(
+    ipKey,
+    config.PIN_MAX_FAILURES_PER_IP
+  )
+  if (reservation === "limited") return rateLimited()
+  if (reservation === "busy") return { ok: false, reason: "busy" }
 
   if (pinMatches(candidate, pin)) {
-    await clearFailures(ipKey)
-    // Se vuelve a mirar dentro del lock: el dueño pudo rotar el PIN, apagar o
-    // bloquear mientras este pedido esperaba.
-    const result = await startSessionIf(async () => {
-      if (await getLock()) return "locked" as const
-      if (!(await isEnabled())) return "disabled" as const
-      const current = await getPin()
-      return current && pinMatches(candidate, current)
-        ? null
-        : ("wrong_pin" as const)
-    })
-    if (result.sessionId) return { ok: true, sessionId: result.sessionId }
-    if (result.rejected === "wrong_pin") {
-      return {
-        ok: false,
-        reason: "wrong_pin",
-        attemptsLeft: config.PIN_MAX_FAILURES_PER_IP,
+    let outcome: "ok" | "void" = "void"
+    try {
+      // Se vuelve a mirar dentro del lock: el dueño pudo rotar el PIN, apagar
+      // o bloquear mientras este pedido esperaba.
+      const result = await startSessionIf(async () => {
+        if (await getLock()) return "locked" as const
+        if (!(await isEnabled())) return "disabled" as const
+        const current = await getPin()
+        return current && pinMatches(candidate, current)
+          ? null
+          : ("wrong_pin" as const)
+      })
+      if (result.sessionId) {
+        outcome = "ok"
+        return { ok: true, sessionId: result.sessionId }
       }
+      if (result.rejected === "wrong_pin") {
+        // Era el PIN de antes de rotar: no cuenta como fallo de esta IP.
+        const failures = await getFailureCount(ipKey)
+        return {
+          ok: false,
+          reason: "wrong_pin",
+          attemptsLeft: Math.max(1, config.PIN_MAX_FAILURES_PER_IP - failures),
+        }
+      }
+      return { ok: false, reason: result.rejected! }
+    } finally {
+      await settleAttempt(ipKey, outcome, windowSeconds)
     }
-    return { ok: false, reason: result.rejected! }
   }
 
+  const attempt = await settleAttempt(ipKey, "fail", windowSeconds)
   const globalFailures = await registerFailure(
     KEYS.pinFailuresGlobal,
     windowSeconds

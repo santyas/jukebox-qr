@@ -23,6 +23,54 @@ export async function registerFailure(
   )
 }
 
+/** Cuánto puede tardar un intento entre reservar y cerrar (si muere, vence solo). */
+const INFLIGHT_TTL_SECONDS = 30
+
+const inflightKey = (key: string) => `${key}:inflight`
+
+export type Reservation = "reserved" | "limited" | "busy"
+
+/**
+ * Reserva un intento ANTES de comparar: con pedidos simultáneos, los fallos
+ * confirmados más los intentos en curso nunca pasan de `max`. Si la ventana ya
+ * está agotada devuelve "limited"; si se llenó con intentos en curso, "busy"
+ * (no es un bloqueo: se reintenta en segundos).
+ */
+export async function reserveAttempt(
+  key: string,
+  max: number
+): Promise<Reservation> {
+  const result = Number(
+    await getRedis().eval(
+      SCRIPTS.reserveAttempt,
+      [key, inflightKey(key)],
+      [max, INFLIGHT_TTL_SECONDS]
+    )
+  )
+  if (result === -1) return "limited"
+  if (result === -2) return "busy"
+  return "reserved"
+}
+
+/**
+ * Cierra la reserva: "fail" suma un fallo a la ventana, "ok" la limpia y
+ * "void" solo libera el lugar (no hubo una comparación que cuente, por ejemplo
+ * porque el PIN rotó mientras esperaba). Devuelve los fallos de la ventana.
+ */
+export async function settleAttempt(
+  key: string,
+  outcome: "fail" | "ok" | "void",
+  windowSeconds: number
+): Promise<number> {
+  return Number(
+    await getRedis().eval(
+      SCRIPTS.settleAttempt,
+      [key, inflightKey(key)],
+      [outcome, windowSeconds]
+    )
+  )
+}
+
 /** Segundos hasta que se libera la ventana (mínimo 1). */
 export async function secondsUntilReset(key: string): Promise<number> {
   const ttl = await getRedis().ttl(key)

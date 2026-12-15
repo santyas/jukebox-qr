@@ -18,6 +18,14 @@ vi.mock("@/lib/spotify", async (importOriginal) => ({
   skipTrack: mocks.skipTrack,
 }))
 vi.mock("@/lib/notify", () => ({ onGlobalLockout: mocks.onGlobalLockout }))
+// Fuera de un request de Next no hay cookies: el login exitoso escribe en un jar.
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: () => undefined,
+    set: () => undefined,
+    delete: () => undefined,
+  }),
+}))
 
 const { getRedis, KEYS } = await import("@/lib/redis")
 const jukebox = await import("@/lib/jukebox")
@@ -174,6 +182,21 @@ describe("PIN con la serialización real de Upstash", () => {
     expect(await getRedis().get<number>(KEYS.pinFailuresGlobal)).toBe(5)
   })
 
+  it("con 4 fallos, dos ingresos correctos a la vez no quedan bloqueados por la ventana", async () => {
+    await getRedis().set(KEYS.pin, "123")
+    for (let i = 0; i < 4; i++) await jukebox.attemptPin("198.51.100.4", "999")
+    const results = await Promise.all([
+      jukebox.attemptPin("198.51.100.4", "123"),
+      jukebox.attemptPin("198.51.100.4", "123"),
+    ])
+    // Uno entra; el otro, como mucho, espera unos segundos: nunca el bloqueo entero.
+    expect(results.some((r) => r.ok)).toBe(true)
+    expect(results.some((r) => !r.ok && r.reason === "rate_limited")).toBe(
+      false
+    )
+    expect(await getRedis().get(KEYS.pinFailuresIp("198.51.100.4"))).toBeNull()
+  })
+
   it("rotar el PIN libera también las IPs que agotaron sus intentos", async () => {
     await getRedis().set(KEYS.pin, "123")
     for (let i = 0; i < 5; i++) {
@@ -205,6 +228,48 @@ describe("PIN con la serialización real de Upstash", () => {
 })
 
 describe("login de admin", () => {
+  it("un login correcto limpia los fallos previos de su IP", async () => {
+    const { POST } = await import("@/app/api/admin/login/route")
+    const login = (secret: string) =>
+      POST(
+        new Request("http://127.0.0.1:3000/api/admin/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "198.51.100.52",
+          },
+          body: JSON.stringify({ secret }),
+        })
+      )
+    for (let i = 0; i < 4; i++) await login(`incorrecta-${i}`)
+    expect((await login(process.env.ADMIN_SECRET!)).status).toBe(200)
+    const after = []
+    for (let i = 0; i < 5; i++) after.push((await login(`otra-${i}`)).status)
+    expect(after).toEqual([401, 401, 401, 401, 401])
+  })
+
+  it("con 4 fallos, dos logins correctos a la vez no reciben el bloqueo de 15 minutos", async () => {
+    const { POST } = await import("@/app/api/admin/login/route")
+    const login = (secret: string) =>
+      POST(
+        new Request("http://127.0.0.1:3000/api/admin/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "198.51.100.51",
+          },
+          body: JSON.stringify({ secret }),
+        })
+      )
+    for (let i = 0; i < 4; i++) await login(`incorrecta-${i}`)
+    const responses = await Promise.all([
+      login(process.env.ADMIN_SECRET!),
+      login(process.env.ADMIN_SECRET!),
+    ])
+    expect(responses.some((r) => r.status === 200)).toBe(true)
+    expect(responses.some((r) => r.status === 429)).toBe(false)
+  })
+
   it("una IP no puede probar más contraseñas que su límite aunque las mande a la vez", async () => {
     const { POST } = await import("@/app/api/admin/login/route")
     const responses = await Promise.all(
@@ -222,7 +287,10 @@ describe("login de admin", () => {
       )
     )
     expect(responses.filter((r) => r.status === 401).length).toBe(5)
-    expect(responses.filter((r) => r.status === 429).length).toBe(10)
+    // El resto espera: 429 si la ventana ya se agotó, 503 si había intentos en curso.
+    expect(
+      responses.filter((r) => r.status === 429 || r.status === 503).length
+    ).toBe(10)
   })
 })
 
