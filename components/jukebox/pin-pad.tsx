@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { Brand } from "@/components/jukebox/brand"
 import { Button } from "@/components/ui/button"
+import { useFocusOnMount } from "@/hooks/use-focus-on-mount"
 import {
   formatClock,
   useCountdown,
@@ -27,8 +28,12 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [blockedUntil, setBlockedUntil] = useState<CountdownWindow | null>(null)
-  const blockedFor = useCountdown(blockedUntil, () => setBlockedUntil(null))
+  const blockedFor = useCountdown(blockedUntil, () => {
+    setBlockedUntil(null)
+    setError(null)
+  })
   const blocked = blockedUntil !== null && blockedFor > 0
+  const headingRef = useFocusOnMount<HTMLHeadingElement>()
 
   const submit = useCallback(
     async (pin: string) => {
@@ -57,7 +62,14 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
             start: now,
             end: now + (data.retryAfter ?? 60) * 1000,
           })
-          setError("Demasiados intentos.")
+          setError("Demasiados intentos. Esperá unos minutos.")
+        } else if (
+          response.status === 503 &&
+          data.reason === "not_configured"
+        ) {
+          setError("El jukebox todavía no está listo. Avisale al conductor.")
+        } else if (response.status === 503 && data.reason === "busy") {
+          setError("Hay mucha gente entrando a la vez. Probá de nuevo.")
         } else if (response.status === 503) {
           onUnavailable()
         } else {
@@ -105,7 +117,13 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
       <header className="space-y-6">
         <Brand />
         <div className="space-y-2">
-          <h1 className="text-3xl font-bold tracking-tight">Elegí la música</h1>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-3xl font-bold tracking-tight outline-none"
+          >
+            Elegí la música
+          </h1>
           <p className="text-muted-foreground">
             Ingresá el PIN de 3 números que está junto al código QR.
           </p>
@@ -138,14 +156,16 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
             </div>
           ))}
         </div>
-        <p
-          className="min-h-6 text-center text-sm font-medium text-destructive"
-          role="alert"
-        >
-          {blocked
-            ? `${error ?? ""} Probá de nuevo en ${formatClock(blockedFor)}.`
-            : error}
-        </p>
+        <div className="min-h-6 text-center text-sm font-medium text-destructive">
+          {/* El alerta se anuncia una vez; el reloj va aparte para no
+              interrumpir al lector de pantalla cada segundo. */}
+          <p role="alert">{error}</p>
+          {blocked && (
+            <p aria-hidden className="tabular-nums">
+              Probá de nuevo en {formatClock(blockedFor)}.
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-3 gap-3">

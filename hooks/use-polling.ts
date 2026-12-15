@@ -4,9 +4,14 @@ import { useEffect, useRef } from "react"
 
 /**
  * Ejecuta `callback` cada `intervalMs` mientras la pestaña está visible.
- * Al volver a la pestaña, lo ejecuta enseguida.
+ * Al volver a la pestaña, lo ejecuta enseguida; con `immediate`, también al
+ * montarse (para no mostrar datos vacíos hasta el primer intervalo).
  */
-export function usePolling(callback: () => void, intervalMs: number) {
+export function usePolling(
+  callback: () => void,
+  intervalMs: number,
+  { immediate = false }: { immediate?: boolean } = {}
+) {
   const saved = useRef(callback)
 
   useEffect(() => {
@@ -33,11 +38,14 @@ export function usePolling(callback: () => void, intervalMs: number) {
       }
     }
 
-    if (document.visibilityState === "visible") start()
+    if (document.visibilityState === "visible") {
+      if (immediate) saved.current()
+      start()
+    }
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
       stop()
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [intervalMs])
+  }, [intervalMs, immediate])
 }

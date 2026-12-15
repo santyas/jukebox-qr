@@ -8,7 +8,8 @@ export function NowPlayingCard({
   track,
   controls,
 }: {
-  track: NowPlaying | null
+  /** undefined: todavía no se consultó. */
+  track: NowPlaying | null | undefined
   controls?: ReactNode
 }) {
   return (
@@ -38,7 +39,9 @@ export function NowPlayingCard({
             : "Ahora suena"}
         </p>
         <p className="truncate text-base font-semibold">
-          {track?.title ?? "Nada por el momento"}
+          {track === undefined
+            ? "Buscando qué suena…"
+            : (track?.title ?? "Nada por el momento")}
         </p>
         {track?.artists && (
           <p className="truncate text-sm text-muted-foreground">
