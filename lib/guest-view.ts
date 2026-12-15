@@ -23,8 +23,14 @@ export function nextSnapshot(
   fromView?: number
 ): GuestSnapshot {
   if (fromView !== undefined && fromView !== current.view) return current
-  const view =
-    status.state === current.status.state ? current.view : current.view + 1
+  // Otra vista: cambió la pantalla, o el turno cambió de titular sin pasar
+  // por el teclado (otra pestaña con la misma cookie).
+  const sameView =
+    status.state === current.status.state &&
+    (status.state !== "active" ||
+      current.status.state !== "active" ||
+      status.turn === current.status.turn)
+  const view = sameView ? current.view : current.view + 1
   return { status, at, view }
 }
 

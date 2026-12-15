@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest"
 import { exhaust, initialSnapshot, nextSnapshot } from "@/lib/guest-view"
 import type { GuestStatus } from "@/lib/jukebox"
 
-const active = (changesLeft: number): GuestStatus => ({
+const active = (changesLeft: number, turn = "turno-a"): GuestStatus => ({
   state: "active",
+  turn,
   secondsLeft: 600,
   changesLeft,
   maxChanges: 20,
@@ -54,5 +55,17 @@ describe("vista del pasajero", () => {
     const after = exhaust(turn, turn.view)
     expect(after.status).toMatchObject({ state: "active", changesLeft: 0 })
     expect(after.at).toBe(turn.at)
+  })
+
+  it("si otro ingreso reemplaza el turno sin pasar por el teclado, es otra vista", () => {
+    const turnA = nextSnapshot(
+      initialSnapshot({ state: "needs_pin" }, 0),
+      active(5, "turno-a"),
+      1
+    )
+    // Otra pestaña con la misma cookie abrió un turno nuevo; el poll lo trae directo.
+    const turnB = nextSnapshot(turnA, active(20, "turno-b"), 2)
+    expect(turnB.view).toBe(turnA.view + 1)
+    expect(exhaust(turnB, turnA.view)).toBe(turnB)
   })
 })
