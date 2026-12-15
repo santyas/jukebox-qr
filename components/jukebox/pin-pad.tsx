@@ -17,17 +17,15 @@ import { cn } from "@/lib/utils"
 const PIN_LENGTH = 3
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const
 
-/** Lo que informó un poll: segundos de espera de esta IP y cuándo salió. */
-export type PinGate = { retryAfter: number; startedAt: number }
-
 type Props = {
   notice: string | null
-  gate: PinGate | null
+  /** Cuándo salió el último poll que dijo que esta IP ya puede probar. */
+  freedAt: number | null
   onSuccess: (status: GuestStatus) => void
   onUnavailable: (reason?: string) => void
 }
 
-export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
+export function PinPad({ notice, freedAt, onSuccess, onUnavailable }: Props) {
   const [digits, setDigits] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,10 +39,7 @@ export function PinPad({ notice, gate, onSuccess, onUnavailable }: Props) {
   // El dueño rotó el PIN (que libera las IPs): un poll posterior al bloqueo
   // dice que ya se puede probar, sin esperar a que termine la cuenta local.
   const released =
-    blockedUntil !== null &&
-    gate !== null &&
-    gate.startedAt > blockedUntil.start &&
-    gate.retryAfter === 0
+    blockedUntil !== null && freedAt !== null && freedAt > blockedUntil.start
   const blocked = blockedUntil !== null && blockedFor > 0 && !released
   const headingRef = useFocusOnMount<HTMLHeadingElement>()
 
