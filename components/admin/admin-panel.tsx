@@ -30,6 +30,7 @@ import { Switch } from "@/components/ui/switch"
 import { formatClock, useCountdown } from "@/hooks/use-countdown"
 import { usePolling } from "@/hooks/use-polling"
 import type { AdminState } from "@/lib/admin"
+import { mergePin } from "@/lib/admin-merge"
 import { RequestOrder } from "@/lib/request-order"
 import type { SpotifyDevice } from "@/lib/spotify"
 
@@ -73,7 +74,13 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
       }
       if (!response.ok) return false
       const next = (await response.json()) as AdminState
-      if (order.accept(ticket)) setSnapshot({ state: next, at: Date.now() })
+      if (order.accept(ticket)) {
+        // El PIN se elige por número de rotación, no por orden de llegada.
+        setSnapshot((current) => {
+          const { pin, pinGeneration } = mergePin(current.state, next)
+          return { state: { ...next, pin, pinGeneration }, at: Date.now() }
+        })
+      }
       return true
     } catch {
       return false
@@ -122,11 +129,21 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
             .json()
             .catch(() => null)
         : null
+      const patch = confirmed?.(body) ?? {}
+      const { pin, pinGeneration } = patch
+      if (pin !== undefined && pinGeneration !== undefined) {
+        // Un PIN confirmado se muestra ya, salvo que en pantalla haya uno de
+        // una rotación más nueva (por ejemplo, de otra pestaña).
+        setSnapshot((current) =>
+          pinGeneration >= current.state.pinGeneration
+            ? { ...current, state: { ...current.state, ...patch } }
+            : current
+        )
+      }
       if (!(await refresh())) {
-        // Solo si no se mostró nada más nuevo (por ejemplo, un PIN que se
-        // rotó desde otra pestaña): lo confirmado le gana al panel viejo.
-        if (confirmed && !order.appliedAfter(mark)) {
-          const patch = confirmed(body)
+        // Lo demás (encendido, expulsión) solo si no se mostró una lectura
+        // que salió después del pedido.
+        if (pin === undefined && confirmed && !order.appliedAfter(mark)) {
           setSnapshot((current) => ({
             ...current,
             state: { ...current.state, ...patch },
@@ -222,10 +239,14 @@ export function AdminPanel({ initialState, spotifyResult }: Props) {
             disabled={busy !== null}
             onClick={() =>
               run("pin", "/api/admin/pin", { method: "POST" }, (body) => {
-                const pin = (body as { pin?: unknown } | null)?.pin
+                const { pin, pinGeneration } = (body ?? {}) as {
+                  pin?: unknown
+                  pinGeneration?: unknown
+                }
                 // Rotar expulsa al pasajero y levanta el bloqueo.
-                return typeof pin === "string"
-                  ? { pin, lock: null, session: null }
+                return typeof pin === "string" &&
+                  typeof pinGeneration === "number"
+                  ? { pin, pinGeneration, lock: null, session: null }
                   : {}
               })
             }

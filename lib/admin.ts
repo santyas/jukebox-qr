@@ -2,9 +2,9 @@ import "server-only"
 
 import { getConfig } from "@/lib/config"
 import {
-  ensurePin,
   getActiveSession,
   getLock,
+  getPinWithGeneration,
   getSessionSecondsLeft,
   isEnabled,
   type LockState,
@@ -19,6 +19,8 @@ import {
 
 export type AdminState = {
   pin: string
+  /** Número de rotación del PIN: el panel no repone uno más viejo. */
+  pinGeneration: number
   enabled: boolean
   lock: LockState | null
   session: {
@@ -32,18 +34,26 @@ export type AdminState = {
 }
 
 export async function getAdminState(): Promise<AdminState> {
-  const [pin, enabled, lock, session, secondsLeft, spotifyLinked, device] =
-    await Promise.all([
-      ensurePin(),
-      isEnabled(),
-      getLock(),
-      getActiveSession(),
-      getSessionSecondsLeft(),
-      isSpotifyLinked(),
-      getSelectedDevice(),
-    ])
+  const [
+    { pin, generation: pinGeneration },
+    enabled,
+    lock,
+    session,
+    secondsLeft,
+    spotifyLinked,
+    device,
+  ] = await Promise.all([
+    getPinWithGeneration(),
+    isEnabled(),
+    getLock(),
+    getActiveSession(),
+    getSessionSecondsLeft(),
+    isSpotifyLinked(),
+    getSelectedDevice(),
+  ])
   return {
     pin,
+    pinGeneration,
     enabled,
     lock,
     session:
