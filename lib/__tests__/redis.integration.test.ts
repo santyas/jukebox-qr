@@ -275,7 +275,9 @@ describe("PIN con la serialización real de Upstash", () => {
 
   it("una reserva con el formato anterior (contador) no rompe el ingreso", async () => {
     await getRedis().set(KEYS.pin, "123")
-    await getRedis().set("ratelimit:pin:198.51.100.6:inflight", 1, { ex: 30 })
+    await getRedis().set(`${KEYS.pinFailuresIp("198.51.100.6")}:inflight`, 1, {
+      ex: 30,
+    })
     expect(await jukebox.attemptPin("198.51.100.6", "123")).toMatchObject({
       ok: true,
     })

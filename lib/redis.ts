@@ -2,6 +2,8 @@ import "server-only"
 
 import { Redis } from "@upstash/redis"
 
+import { keyPrefix } from "@/lib/key-prefix"
+
 let client: Redis | undefined
 
 /**
@@ -13,23 +15,28 @@ export function getRedis(): Redis {
   return client
 }
 
-export const KEYS = {
-  pin: "jukebox:pin",
-  /** Sube en cada rotación: el panel muestra siempre el PIN más nuevo. */
-  pinGeneration: "jukebox:pin_generation",
-  enabled: "jukebox:enabled",
-  activeSession: "jukebox:active_session",
-  sessionLock: "jukebox:session_lock",
-  locked: "jukebox:locked",
-  pinFailuresGlobal: "jukebox:pin_failures",
-  pinFailuresIpPrefix: "ratelimit:pin:",
-  pinFailuresIp: (ip: string) => `ratelimit:pin:${ip}`,
-  adminFailuresIp: (ip: string) => `ratelimit:admin:${ip}`,
-  spotifyTokens: "spotify:tokens",
-  spotifyRefreshLock: "spotify:refresh_lock",
-  spotifyDevice: "spotify:device",
-  spotifyNowPlaying: "spotify:now_playing",
-} as const
+/** Claves de Redis con el prefijo del entorno (ver lib/key-prefix). */
+export function buildKeys(prefix: string) {
+  return {
+    pin: `${prefix}jukebox:pin`,
+    /** Sube en cada rotación: el panel muestra siempre el PIN más nuevo. */
+    pinGeneration: `${prefix}jukebox:pin_generation`,
+    enabled: `${prefix}jukebox:enabled`,
+    activeSession: `${prefix}jukebox:active_session`,
+    sessionLock: `${prefix}jukebox:session_lock`,
+    locked: `${prefix}jukebox:locked`,
+    pinFailuresGlobal: `${prefix}jukebox:pin_failures`,
+    pinFailuresIpPrefix: `${prefix}ratelimit:pin:`,
+    pinFailuresIp: (ip: string) => `${prefix}ratelimit:pin:${ip}`,
+    adminFailuresIp: (ip: string) => `${prefix}ratelimit:admin:${ip}`,
+    spotifyTokens: `${prefix}spotify:tokens`,
+    spotifyRefreshLock: `${prefix}spotify:refresh_lock`,
+    spotifyDevice: `${prefix}spotify:device`,
+    spotifyNowPlaying: `${prefix}spotify:now_playing`,
+  } as const
+}
+
+export const KEYS = buildKeys(keyPrefix())
 
 /**
  * Operaciones que tienen que ser atómicas. Un script de Lua corre entero en

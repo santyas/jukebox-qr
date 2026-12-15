@@ -139,6 +139,15 @@ pnpm dev                        # http://127.0.0.1:3000
 Para usar la misma base que Vercel: `vercel link` y después
 `vercel env pull .env.local`.
 
+**Una base, tres espacios de claves.** El plan gratis de Upstash da una sola
+base, así que Production, Preview y desarrollo la comparten con prefijos
+distintos ([`lib/key-prefix.ts`](lib/key-prefix.ts)): producción usa las claves
+sin prefijo, los deploys de Preview usan `preview:` y `pnpm dev` y los tests
+usan `dev:`. Cada espacio tiene su propio PIN, sesión y vinculación con
+Spotify: en un preview hay que vincular Spotify de nuevo desde `/admin`. Los
+datos quedan separados; las credenciales no (un preview puede leer cualquier
+clave). Para separarlas, hace falta una base aparte.
+
 | Script | Qué hace |
 | --- | --- |
 | `pnpm dev` | Servidor de desarrollo en `127.0.0.1:3000`. |
