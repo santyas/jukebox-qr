@@ -1,0 +1,26 @@
+# Redis real con la API REST de Upstash, solo para los tests de integración.
+#   docker compose -f compose.test.yaml up -d --wait
+#   pnpm test:integration
+#   docker compose -f compose.test.yaml down
+# Las mismas imágenes (y los mismos digests) corren en .github/workflows/ci.yml.
+services:
+  redis:
+    image: redis:8.6.10-alpine@sha256:5624857f9a20b7d187dcf8d14b2aa7a5e4bf853ffb8658ceb83b6dfa74d6ab22
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  upstash:
+    # Proxy compatible con la API REST de Upstash (lo recomienda Upstash para desarrollo local).
+    image: hiett/serverless-redis-http:0.0.10@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678
+    environment:
+      SRH_MODE: env
+      SRH_TOKEN: local-test-token
+      SRH_CONNECTION_STRING: redis://redis:6379
+    ports:
+      - "127.0.0.1:8079:80"
+    depends_on:
+      redis:
+        condition: service_healthy

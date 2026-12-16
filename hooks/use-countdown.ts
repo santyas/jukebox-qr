@@ -27,9 +27,7 @@ export function useCountdown(
     return () => clearInterval(timer)
   }, [start, end])
 
-  const now = start === null ? tick : Math.max(tick, start)
-  const remaining =
-    end === null ? 0 : Math.max(0, Math.ceil((end - now) / 1000))
+  const remaining = secondsRemaining(window, tick)
 
   useEffect(() => {
     if (end !== null && remaining === 0) onDone?.()
@@ -37,6 +35,20 @@ export function useCountdown(
   }, [end, remaining === 0])
 
   return remaining
+}
+
+/**
+ * Segundos enteros que faltan, redondeando hacia arriba. `tick` es la última
+ * hora que vio el reloj interno, que puede ser vieja: nunca se usa una hora
+ * anterior al inicio de la cuenta.
+ */
+export function secondsRemaining(
+  window: CountdownWindow | null,
+  tick: number
+): number {
+  if (window === null) return 0
+  const now = Math.max(tick, window.start)
+  return Math.max(0, Math.ceil((window.end - now) / 1000))
 }
 
 export function formatClock(totalSeconds: number): string {
