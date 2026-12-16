@@ -45,6 +45,15 @@ export async function POST(request: Request) {
         return errorJson(503, "El jukebox está apagado", {
           reason: result.reason,
         })
+      case "busy": {
+        // Hay otros intentos de esta IP en curso: no es un bloqueo.
+        const response = errorJson(503, "Hay otros intentos en curso", {
+          reason: result.reason,
+          retryAfter: 2,
+        })
+        response.headers.set("Retry-After", "2")
+        return response
+      }
       case "locked":
       case "not_configured":
         return errorJson(503, "El jukebox no está disponible", {

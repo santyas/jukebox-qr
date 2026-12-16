@@ -38,13 +38,19 @@ de tiempo. Vos manejás todo desde `/admin`.
 - **Límites.** Hasta `MAX_CHANGES_PER_SESSION` cambios de playlist por sesión,
   con `CHANGE_COOLDOWN_SECONDS` de espera entre acciones. Pasar al tema
   siguiente o anterior no descuenta cambios (sigue disponible aunque se agoten)
-  pero respeta la misma espera. Si Spotify falla, no se descuenta nada. Al
-  terminar el turno se puede volver a ingresar el PIN.
-- **Rate-limit por IP.** `PIN_MAX_FAILURES_PER_IP` fallos cada
-  `PIN_FAILURE_WINDOW_MINUTES` minutos.
+  pero respeta la misma espera, que se cuenta desde que Spotify confirma la
+  acción. Si Spotify falla, no se descuenta nada. Al terminar el turno se puede
+  volver a ingresar el PIN.
+- **Rate-limit por IP.** `PIN_MAX_FAILURES_PER_IP` intentos fallidos cada
+  `PIN_FAILURE_WINDOW_MINUTES` minutos. Cada intento reserva su lugar antes de
+  comparar, así que mandar PINs en paralelo no permite probar más.
 - **Bloqueo global.** Con `GLOBAL_LOCKOUT_THRESHOLD` fallos de cualquier IP
   dentro de la ventana, el jukebox se bloquea y expulsa la sesión. **Solo se
   desbloquea generando un PIN nuevo** desde `/admin`, porque el anterior quedó expuesto.
+- **PIN nuevo.** Generarlo expulsa al pasajero actual, levanta el bloqueo y
+  libera las IPs que agotaron sus intentos.
+- **Apagar o expulsar.** Lo que ya estaba en curso termina; lo que todavía
+  esperaba su turno se cancela.
 - **Reproducción.** Siempre desde la primera canción de la playlist
   (`position_ms: 0`). Usa el dispositivo elegido en `/admin`; si ese
   dispositivo no responde, reintenta en el dispositivo activo de la cuenta.
@@ -133,6 +139,15 @@ pnpm dev                        # http://127.0.0.1:3000
 Para usar la misma base que Vercel: `vercel link` y después
 `vercel env pull .env.local`.
 
+**Una base, tres espacios de claves.** El plan gratis de Upstash da una sola
+base, así que Production, Preview y desarrollo la comparten con prefijos
+distintos ([`lib/key-prefix.ts`](lib/key-prefix.ts)): producción usa las claves
+sin prefijo, los deploys de Preview usan `preview:` y `pnpm dev` y los tests
+usan `dev:`. Cada espacio tiene su propio PIN, sesión y vinculación con
+Spotify: en un preview hay que vincular Spotify de nuevo desde `/admin`. Los
+datos quedan separados; las credenciales no (un preview puede leer cualquier
+clave). Para separarlas, hace falta una base aparte.
+
 | Script | Qué hace |
 | --- | --- |
 | `pnpm dev` | Servidor de desarrollo en `127.0.0.1:3000`. |
@@ -173,7 +188,8 @@ lib/
   play.ts                      Orquesta un cambio (lock + límites + Spotify)
   spotify.ts                   OAuth, getValidSpotifyToken(), play, dispositivos
   auth.ts                      Cookies firmadas con jose (invitado y admin)
-  rate-limit.ts, redis.ts, config.ts (Zod), http.ts, notify.ts
+  rate-limit.ts, redis.ts (claves y scripts Lua atómicos), config.ts (Zod),
+  http.ts, log.ts, notify.ts, request-order.ts
 test/                          Setup de Vitest, Redis en memoria y setup de integración
 docs/quality/                  Política de testing y revisión, prompts para Codex
 scripts/                       Chequeo de versiones exactas
@@ -186,8 +202,12 @@ scripts/                       Chequeo de versiones exactas
 - Un PIN de 3 dígitos es débil por naturaleza. Lo complementan el límite por
   IP, el bloqueo global y la rotación manual. Si alguien guarda la URL y el
   PIN, puede volver a entrar hasta que generes uno nuevo.
-- El login de admin tiene rate-limit (5 intentos cada 15 minutos por IP) y
-  compara la contraseña en tiempo constante.
+- El login de admin tiene rate-limit (5 intentos cada 15 minutos por IP, con
+  reserva previa) y compara la contraseña en tiempo constante.
+- La cookie de admin lleva una huella de `ADMIN_SECRET`: cambiar el secreto
+  cierra todas las sesiones de admin abiertas.
+- Los logs pasan por `lib/log.ts`, que recorta el comando que Upstash agrega a
+  sus errores (podría incluir el PIN o los tokens de Spotify).
 
 ## Próximos pasos
 

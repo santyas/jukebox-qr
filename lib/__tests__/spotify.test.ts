@@ -231,6 +231,20 @@ describe("getNowPlaying", () => {
     expect(await mocks.redis.ttl(KEYS.spotifyNowPlaying)).toBe(10)
   })
 
+  it("ante un error de red devuelve null en vez de tirar", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))
+    expect(await spotify.getNowPlaying()).toBeNull()
+  })
+
+  it("ante una respuesta con JSON roto devuelve null en vez de tirar", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    fetchMock.mockResolvedValueOnce(
+      new Response("<html>bad gateway</html>", { status: 200 })
+    )
+    expect(await spotify.getNowPlaying()).toBeNull()
+  })
+
   it("devuelve null si no hay nada sonando (204)", async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
     expect(await spotify.getNowPlaying()).toBeNull()

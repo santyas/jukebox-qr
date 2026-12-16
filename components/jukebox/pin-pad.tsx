@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { Brand } from "@/components/jukebox/brand"
 import { Button } from "@/components/ui/button"
+import { useFocusOnMount } from "@/hooks/use-focus-on-mount"
 import {
   formatClock,
   useCountdown,
@@ -18,17 +19,29 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const
 
 type Props = {
   notice: string | null
+  /** Cuándo salió el último poll que dijo que esta IP ya puede probar. */
+  freedAt: number | null
   onSuccess: (status: GuestStatus) => void
-  onUnavailable: () => void
+  onUnavailable: (reason?: string) => void
 }
 
-export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
+export function PinPad({ notice, freedAt, onSuccess, onUnavailable }: Props) {
   const [digits, setDigits] = useState("")
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [blockedUntil, setBlockedUntil] = useState<CountdownWindow | null>(null)
-  const blockedFor = useCountdown(blockedUntil, () => setBlockedUntil(null))
-  const blocked = blockedUntil !== null && blockedFor > 0
+  const [info, setInfo] = useState<string | null>(null)
+  const blockedFor = useCountdown(blockedUntil, () => {
+    setBlockedUntil(null)
+    setError(null)
+    setInfo("Ya podés probar de nuevo.")
+  })
+  // El dueño rotó el PIN (que libera las IPs): un poll posterior al bloqueo
+  // dice que ya se puede probar, sin esperar a que termine la cuenta local.
+  const released =
+    blockedUntil !== null && freedAt !== null && freedAt > blockedUntil.start
+  const blocked = blockedUntil !== null && blockedFor > 0 && !released
+  const headingRef = useFocusOnMount<HTMLHeadingElement>()
 
   const submit = useCallback(
     async (pin: string) => {
@@ -57,9 +70,16 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
             start: now,
             end: now + (data.retryAfter ?? 60) * 1000,
           })
-          setError("Demasiados intentos.")
+          setError("Demasiados intentos. Esperá unos minutos.")
+        } else if (
+          response.status === 503 &&
+          data.reason === "not_configured"
+        ) {
+          setError("El jukebox todavía no está listo. Avisale al conductor.")
+        } else if (response.status === 503 && data.reason === "busy") {
+          setError("Hay mucha gente entrando a la vez. Probá de nuevo.")
         } else if (response.status === 503) {
-          onUnavailable()
+          onUnavailable(data.reason)
         } else {
           setError("No pudimos verificar el PIN. Probá de nuevo.")
         }
@@ -76,12 +96,16 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
   const press = useCallback(
     (key: string) => {
       if (pending || blocked || digits.length >= PIN_LENGTH) return
+      // La liberación se consume una vez: el reloj viejo deja de correr y no
+      // borra después el feedback de los intentos nuevos.
+      if (released) setBlockedUntil(null)
       setError(null)
+      setInfo(null)
       const next = digits + key
       setDigits(next)
       if (next.length === PIN_LENGTH) void submit(next)
     },
-    [digits, pending, blocked, submit]
+    [digits, pending, blocked, released, submit]
   )
 
   const erase = useCallback(() => {
@@ -105,7 +129,13 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
       <header className="space-y-6">
         <Brand />
         <div className="space-y-2">
-          <h1 className="text-3xl font-bold tracking-tight">Elegí la música</h1>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-3xl font-bold tracking-tight outline-none"
+          >
+            Elegí la música
+          </h1>
           <p className="text-muted-foreground">
             Ingresá el PIN de 3 números que está junto al código QR.
           </p>
@@ -138,14 +168,20 @@ export function PinPad({ notice, onSuccess, onUnavailable }: Props) {
             </div>
           ))}
         </div>
-        <p
-          className="min-h-6 text-center text-sm font-medium text-destructive"
-          role="alert"
-        >
-          {blocked
-            ? `${error ?? ""} Probá de nuevo en ${formatClock(blockedFor)}.`
-            : error}
-        </p>
+        <div className="min-h-6 text-center text-sm font-medium text-destructive">
+          {/* El alerta se anuncia una vez; el reloj va aparte para no
+              interrumpir al lector de pantalla cada segundo. */}
+          <p role="alert">{blocked ? error : released ? null : error}</p>
+          {/* Sin región viva: se puede leer, pero no interrumpe cada segundo. */}
+          {blocked && (
+            <p className="tabular-nums">
+              Probá de nuevo en {formatClock(blockedFor)}.
+            </p>
+          )}
+          <p role="status" className="text-muted-foreground">
+            {released ? "Ya podés probar de nuevo." : info}
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-3 gap-3">

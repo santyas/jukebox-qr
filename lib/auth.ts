@@ -1,6 +1,6 @@
 import "server-only"
 
-import { createHash, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 
 import { jwtVerify, SignJWT } from "jose"
 import { cookies } from "next/headers"
@@ -91,9 +91,22 @@ export function isValidAdminSecret(candidate: string): boolean {
   return timingSafeEqual(a, b)
 }
 
+/**
+ * Huella del ADMIN_SECRET vigente dentro del token: cambiar la contraseña
+ * invalida todas las sesiones de admin abiertas con la anterior. Es un HMAC con
+ * SESSION_SECRET como clave: el contenido del JWT se puede leer, y una huella
+ * calculable solo desde la contraseña permitiría probar contraseñas offline.
+ */
+function adminSecretVersion(): string {
+  const { ADMIN_SECRET, SESSION_SECRET } = getConfig()
+  return createHmac("sha256", SESSION_SECRET)
+    .update(`jukebox-admin-version:${ADMIN_SECRET}`)
+    .digest("base64url")
+}
+
 export async function setAdminCookie(): Promise<void> {
   const token = await sign(
-    { role: "admin" },
+    { role: "admin", sv: adminSecretVersion() },
     ADMIN_AUDIENCE,
     ADMIN_SESSION_SECONDS
   )
@@ -109,5 +122,5 @@ export async function clearAdminCookie(): Promise<void> {
 export async function isAdmin(): Promise<boolean> {
   const store = await cookies()
   const payload = await verify(store.get(ADMIN_COOKIE)?.value, ADMIN_AUDIENCE)
-  return payload?.role === "admin"
+  return payload?.role === "admin" && payload.sv === adminSecretVersion()
 }

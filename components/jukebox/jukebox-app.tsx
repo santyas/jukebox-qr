@@ -16,8 +16,11 @@ import {
   useCountdown,
   type CountdownWindow,
 } from "@/hooks/use-countdown"
+import { useFocusOnMount } from "@/hooks/use-focus-on-mount"
 import { usePolling } from "@/hooks/use-polling"
+import { exhaust, initialSnapshot, nextSnapshot } from "@/lib/guest-view"
 import type { GuestStatus } from "@/lib/jukebox"
+import { RequestOrder } from "@/lib/request-order"
 import type { NowPlaying } from "@/lib/spotify"
 
 const POLL_MS = 15_000
@@ -25,52 +28,91 @@ const POLL_MS = 15_000
 type ActiveStatus = Extract<GuestStatus, { state: "active" }>
 
 export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
-  // `at` es el momento en que llegó el estado: los relojes se calculan desde ahí.
-  const [snapshot, setSnapshot] = useState(() => ({
-    status: initialStatus,
-    at: Date.now(),
-  }))
+  // Estado en pantalla, cuándo llegó y en qué vista (ver lib/guest-view).
+  const [snapshot, setSnapshot] = useState(() =>
+    initialSnapshot(initialStatus, Date.now())
+  )
   const status = snapshot.status
   const currentState = useRef(status.state)
   useEffect(() => {
     currentState.current = status.state
   }, [status.state])
-  const setStatus = useCallback((next: GuestStatus) => {
-    setSnapshot({ status: next, at: Date.now() })
+  const setStatus = useCallback((next: GuestStatus, fromView?: number) => {
+    setSnapshot((current) => nextSnapshot(current, next, Date.now(), fromView))
   }, [])
-  const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null)
+  // undefined = todavía no se consultó (se muestra "buscando").
+  const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>()
   const [notice, setNotice] = useState<string | null>(null)
+  // Cuándo salió el último poll que dijo que esta IP ya puede probar el PIN
+  // (un poll posterior con espera no lo borra: el teclado ya se liberó).
+  const [pinFreedAt, setPinFreedAt] = useState<number | null>(null)
+  // Un poll que salió antes de un login o un cambio no puede pisarlo al llegar.
+  const [order] = useState(() => new RequestOrder())
+  // El pasajero eligió "Empezar un turno nuevo": su turno sigue vivo en el
+  // servidor, pero se queda en el teclado hasta que ingrese el PIN.
+  const reentering = useRef(false)
+
+  /** `fromView`: la vista donde se pidió; si ya cambió, la respuesta llegó tarde. */
+  const applyWrite = useCallback(
+    (next: GuestStatus, fromView?: number) => {
+      // Una acción del turno anterior que responde tarde no saca al pasajero
+      // del teclado si ya eligió empezar uno nuevo.
+      if (reentering.current && next.state === "active") return
+      order.wrote()
+      setStatus(next, fromView)
+    },
+    [order, setStatus]
+  )
 
   const refresh = useCallback(async () => {
+    const ticket = order.beginRead()
+    const startedAt = Date.now()
     try {
       const response = await fetch("/api/status", { cache: "no-store" })
-      if (!response.ok) return
+      if (!response.ok || !order.isFresh(ticket)) return
       const data = (await response.json()) as {
         status: GuestStatus
         nowPlaying: NowPlaying | null
+        pinRetryAfter?: number
       }
-      if (
-        currentState.current === "active" &&
-        data.status.state === "needs_pin"
-      ) {
+      if (!order.accept(ticket)) return
+      const next: GuestStatus =
+        reentering.current && data.status.state === "active"
+          ? { state: "needs_pin" }
+          : data.status
+      if (currentState.current === "active" && next.state === "needs_pin") {
         setNotice("Tu turno terminó. Ingresá el PIN para elegir de nuevo.")
       }
-      setStatus(data.status)
+      setStatus(next)
       setNowPlaying(data.nowPlaying)
+      if ((data.pinRetryAfter ?? 0) === 0) setPinFreedAt(startedAt)
     } catch {
       // Sin conexión: se reintenta en el próximo ciclo.
     }
-  }, [setStatus])
+  }, [order, setStatus])
 
-  usePolling(refresh, POLL_MS)
+  usePolling(refresh, POLL_MS, { immediate: true })
+
+  // Un 409 dice que el turno no tiene más cambios: se refleja solo si la
+  // pantalla sigue en ese turno (si ya terminó, el 409 llegó tarde).
+  const markExhausted = useCallback(
+    (fromView: number) => {
+      order.wrote() // un poll que salió antes no repone el saldo
+      setSnapshot((current) => exhaust(current, fromView))
+    },
+    [order]
+  )
 
   const endTurn = useCallback(
-    (message: string) => {
+    (message: string, { reenter = false } = {}) => {
+      reentering.current = reenter
       setNotice(message)
-      setStatus({ state: "needs_pin" })
+      applyWrite({ state: "needs_pin" })
     },
-    [setStatus]
+    [applyWrite]
   )
+
+  const view = snapshot.view
 
   if (status.state === "disabled" || status.state === "locked") {
     return <StatusMessage state={status.state} />
@@ -80,12 +122,23 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
     return (
       <PinPad
         notice={notice}
+        freedAt={pinFreedAt}
         onSuccess={(next) => {
+          reentering.current = false
           setNotice(null)
-          setStatus(next)
+          // Lo que sonaba antes del turno se vuelve a consultar.
+          setNowPlaying(undefined)
+          applyWrite(next)
           void refresh()
         }}
-        onUnavailable={() => void refresh()}
+        onUnavailable={(reason) => {
+          // Apagado o bloqueado ya confirmado: se muestra sin esperar al GET.
+          // Solo si la pantalla sigue en el teclado que hizo el pedido.
+          if (reason === "disabled" || reason === "locked") {
+            applyWrite({ state: reason }, view)
+          }
+          void refresh()
+        }}
       />
     )
   }
@@ -94,10 +147,12 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
     <ActiveJukebox
       status={status}
       syncedAt={snapshot.at}
+      view={view}
       nowPlaying={nowPlaying}
-      onStatus={setStatus}
+      onStatus={applyWrite}
       onRefresh={refresh}
       onEndTurn={endTurn}
+      onExhausted={markExhausted}
     />
   )
 }
@@ -105,19 +160,24 @@ export function JukeboxApp({ initialStatus }: { initialStatus: GuestStatus }) {
 type ActiveProps = {
   status: ActiveStatus
   syncedAt: number
-  nowPlaying: NowPlaying | null
-  onStatus: (status: GuestStatus) => void
+  /** Vista en la que se renderizó: las respuestas la llevan de vuelta. */
+  view: number
+  nowPlaying: NowPlaying | null | undefined
+  onStatus: (status: GuestStatus, fromView?: number) => void
   onRefresh: () => Promise<void>
-  onEndTurn: (message: string) => void
+  onEndTurn: (message: string, options?: { reenter?: boolean }) => void
+  onExhausted: (fromView: number) => void
 }
 
 function ActiveJukebox({
   status,
   syncedAt,
+  view,
   nowPlaying,
   onStatus,
   onRefresh,
   onEndTurn,
+  onExhausted,
 }: ActiveProps) {
   const [pendingId, setPendingId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{
@@ -142,6 +202,9 @@ function ActiveJukebox({
   const secondsLeft = useCountdown(session, () => void onRefresh())
   const cooldown = useCountdown(cooldownWindow)
   const exhausted = status.changesLeft === 0
+  // El reloj llegó a cero: no se habilita nada mientras se confirma el estado.
+  const expired = secondsLeft === 0
+  const headingRef = useFocusOnMount<HTMLHeadingElement>()
 
   const runAction = async (
     pendingKey: string,
@@ -160,18 +223,26 @@ function ActiveJukebox({
       })
       const data = await response.json().catch(() => ({}))
       if (response.ok) {
-        onStatus(data.status)
+        // La acción se aplicó; si el servidor no pudo leer el estado, se pide.
+        if (data.status) onStatus(data.status, view)
+        else void onRefresh()
         setFeedback({ tone: "ok", text: successText })
         setTimeout(() => void onRefresh(), refreshDelayMs)
         return
       }
       switch (response.status) {
         case 403:
-          onEndTurn(
-            data.reason === "limit_reached"
-              ? "Usaste todos tus cambios. Ingresá el PIN para un turno nuevo."
-              : "Tu turno terminó o lo tomó otro pasajero."
-          )
+          onEndTurn("Tu turno terminó o lo tomó otro pasajero.")
+          return
+        case 409:
+          // Se agotaron los cambios (quizás en otra pestaña): el turno sigue.
+          // Se refleja ya, sin esperar a que el refresco llegue con mala señal.
+          onExhausted(view)
+          setFeedback({
+            tone: "error",
+            text: "Usaste todos tus cambios de playlist. Podés seguir pasando temas.",
+          })
+          await onRefresh()
           return
         case 429: {
           const now = Date.now()
@@ -189,6 +260,17 @@ function ActiveJukebox({
           setFeedback({ tone: "error", text: spotifyErrorMessage(data.code) })
           return
         case 503:
+          if (data.reason === "disabled" || data.reason === "locked") {
+            onStatus({ state: data.reason }, view)
+            return
+          }
+          if (data.reason === "busy") {
+            setFeedback({
+              tone: "error",
+              text: "Hay mucha gente tocando a la vez. Probá de nuevo.",
+            })
+            return
+          }
           await onRefresh()
           return
         default:
@@ -222,13 +304,16 @@ function ActiveJukebox({
       1500
     )
 
-  const busy = pendingId !== null
-  const skipDisabled = busy || cooldown > 0
+  const skipDisabled = pendingId !== null || cooldown > 0 || expired
 
   return (
     <main className="mx-auto flex min-h-svh max-w-md flex-col gap-5 px-5 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
       <header className="flex items-center justify-between">
         <Brand />
+        {/* Destino del foco al entrar: antes de todos los controles. */}
+        <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+          Tu turno
+        </h1>
       </header>
 
       <dl className="grid grid-cols-2 gap-3">
@@ -263,7 +348,7 @@ function ActiveJukebox({
       />
 
       <div className="flex min-h-6 items-center justify-between gap-3 text-sm">
-        <h1 className="font-semibold text-muted-foreground">Elegí un género</h1>
+        <h2 className="font-semibold text-muted-foreground">Elegí un género</h2>
         {cooldown > 0 && (
           <span className="font-medium text-muted-foreground tabular-nums">
             Esperá {cooldown}s
@@ -287,7 +372,7 @@ function ActiveJukebox({
       <GenreGrid
         activeUri={nowPlaying?.contextUri ?? null}
         pendingId={pendingId}
-        disabled={exhausted || cooldown > 0}
+        disabled={exhausted || cooldown > 0 || expired}
         onSelect={(id) => void play(id)}
       />
 
@@ -300,7 +385,12 @@ function ActiveJukebox({
           <Button
             size="lg"
             className="w-full"
-            onClick={() => onEndTurn("Ingresá el PIN para un turno nuevo.")}
+            disabled={pendingId !== null}
+            onClick={() =>
+              onEndTurn("Ingresá el PIN para un turno nuevo.", {
+                reenter: true,
+              })
+            }
           >
             Empezar un turno nuevo
           </Button>
