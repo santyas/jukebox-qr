@@ -5,6 +5,12 @@ import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Brand } from "@/components/jukebox/brand"
 import { GenreGrid } from "@/components/jukebox/genre-grid"
+import {
+  feedbackDurationMs,
+  playedText,
+  skippedText,
+  type Feedback,
+} from "@/components/jukebox/feedback"
 import { spotifyErrorMessage } from "@/components/jukebox/messages"
 import { NowPlayingCard } from "@/components/jukebox/now-playing-card"
 import { PinPad } from "@/components/jukebox/pin-pad"
@@ -180,10 +186,14 @@ function ActiveJukebox({
   onExhausted,
 }: ActiveProps) {
   const [pendingId, setPendingId] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<{
-    tone: "ok" | "error"
-    text: string
-  } | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  // Las confirmaciones se borran solas; un aviso nuevo reinicia la cuenta.
+  useEffect(() => {
+    const duration = feedback ? feedbackDurationMs(feedback) : null
+    if (duration === null) return
+    const timer = setTimeout(() => setFeedback(null), duration)
+    return () => clearTimeout(timer)
+  }, [feedback])
   // Cooldown informado por un 429 (por si el reloj local quedó atrasado).
   const [cooldownOverride, setCooldownOverride] =
     useState<CountdownWindow | null>(null)
@@ -291,7 +301,7 @@ function ActiveJukebox({
       playlistId,
       "/api/play",
       { playlistId },
-      `¡Listo! Ahora suena ${findPlaylist(playlistId)?.name}.`,
+      playedText(findPlaylist(playlistId)?.name ?? "tu playlist"),
       2500
     )
 
@@ -300,7 +310,7 @@ function ActiveJukebox({
       `skip:${direction}`,
       "/api/skip",
       { direction },
-      direction === "next" ? "Tema siguiente." : "Tema anterior.",
+      skippedText(direction),
       1500
     )
 
