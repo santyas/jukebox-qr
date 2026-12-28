@@ -27,38 +27,10 @@ export const PLAYLISTS = [
     uri: "spotify:playlist:5pdD2e4uNr2uUU3DSqnCop",
   },
   {
-    id: "pokito-de-rock",
-    name: "Pokito de rock",
+    id: "mi-bokete",
+    name: "Mi bokete",
     color: "#7c3aed",
     uri: "spotify:playlist:1VXLxyL1eLbEyxPNbRX7TI",
-  },
-  {
-    id: "cachengue",
-    name: "Cachengue / Fiesta",
-    color: "#db2777",
-    // TODO: reemplazar por el URI de tu playlist (oculto hasta entonces)
-    uri: "spotify:playlist:REEMPLAZAR_CACHENGUE",
-  },
-  {
-    id: "electronica",
-    name: "Electrónica",
-    color: "#2563eb",
-    // TODO: reemplazar por el URI de tu playlist (oculto hasta entonces)
-    uri: "spotify:playlist:REEMPLAZAR_ELECTRONICA",
-  },
-  {
-    id: "chill",
-    name: "Chill / Lo-Fi",
-    color: "#0f766e",
-    // TODO: reemplazar por el URI de tu playlist (oculto hasta entonces)
-    uri: "spotify:playlist:REEMPLAZAR_CHILL",
-  },
-  {
-    id: "pop",
-    name: "Pop / Hits",
-    color: "#c2410c",
-    // TODO: reemplazar por el URI de tu playlist (oculto hasta entonces)
-    uri: "spotify:playlist:REEMPLAZAR_POP",
   },
 ] as const satisfies readonly Playlist[]
 

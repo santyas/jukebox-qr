@@ -10,7 +10,7 @@ describe("playlists", () => {
   it("solo muestra las que tienen un URI real", () => {
     expect(ACTIVE_PLAYLISTS.map((playlist) => playlist.id)).toEqual([
       "camionero",
-      "pokito-de-rock",
+      "mi-bokete",
     ])
   })
 
