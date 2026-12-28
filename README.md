@@ -19,7 +19,7 @@ de tiempo. Vos manejás todo desde `/admin`.
 - **Spotify Premium** en la cuenta que reproduce. La Web API solo permite
   controlar la reproducción con Premium y, desde marzo de 2026, el modo
   Development exige que el dueño de la app tenga Premium.
-- Node 22 (`.nvmrc` fija `22.20.0`; en Vercel se usa la última 22.x) y pnpm 10.
+- Node 26 (`.nvmrc` fija `26.15.1`; en Vercel se usa la última 26.x) y pnpm 10.
 - Una cuenta de Vercel y una base Upstash Redis.
 
 ## Cómo funciona
