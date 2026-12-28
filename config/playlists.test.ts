@@ -11,6 +11,7 @@ describe("playlists", () => {
     expect(ACTIVE_PLAYLISTS.map((playlist) => playlist.id)).toEqual([
       "camionero",
       "mi-bokete",
+      "technorockers",
     ])
   })
 

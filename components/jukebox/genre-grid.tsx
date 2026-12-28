@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  AudioWaveform,
   Flame,
   Guitar,
   Loader2,
@@ -15,6 +16,7 @@ import { cn } from "@/lib/utils"
 const ICONS: Record<string, LucideIcon> = {
   camionero: Guitar,
   "mi-bokete": Flame,
+  technorockers: AudioWaveform,
 }
 
 type Props = {
