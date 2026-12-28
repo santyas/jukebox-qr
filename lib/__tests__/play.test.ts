@@ -71,13 +71,13 @@ describe("playForSession", () => {
   it("exige 20 segundos entre cambios", async () => {
     await playForSession(sessionId, "camionero")
     advance(5_000)
-    expect(await playForSession(sessionId, "pokito-de-rock")).toEqual({
+    expect(await playForSession(sessionId, "mi-bokete")).toEqual({
       ok: false,
       reason: "cooldown",
       retryAfter: 15,
     })
     advance(15_000)
-    expect(await playForSession(sessionId, "pokito-de-rock")).toEqual({
+    expect(await playForSession(sessionId, "mi-bokete")).toEqual({
       ok: true,
     })
   })

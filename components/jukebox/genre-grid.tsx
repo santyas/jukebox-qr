@@ -1,14 +1,10 @@
 "use client"
 
 import {
-  AudioWaveform,
-  Coffee,
   Flame,
   Guitar,
   Loader2,
   Music,
-  PartyPopper,
-  Sparkles,
   Volume2,
   type LucideIcon,
 } from "lucide-react"
@@ -18,11 +14,7 @@ import { cn } from "@/lib/utils"
 
 const ICONS: Record<string, LucideIcon> = {
   camionero: Guitar,
-  "pokito-de-rock": Flame,
-  cachengue: PartyPopper,
-  electronica: AudioWaveform,
-  chill: Coffee,
-  pop: Sparkles,
+  "mi-bokete": Flame,
 }
 
 type Props = {
