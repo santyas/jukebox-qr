@@ -32,6 +32,12 @@ export const PLAYLISTS = [
     color: "#7c3aed",
     uri: "spotify:playlist:1VXLxyL1eLbEyxPNbRX7TI",
   },
+  {
+    id: "technorockers",
+    name: "TechnoRockers",
+    color: "#2563eb",
+    uri: "spotify:playlist:1GXEAikaPbQbZvnkSVH17A",
+  },
 ] as const satisfies readonly Playlist[]
 
 /** Los IDs de playlist de Spotify tienen 22 caracteres base62. */
